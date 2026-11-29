@@ -4669,6 +4669,22 @@ def ae_head(eyebrow, title, desc_html="", links=None):
     return "".join(parts)
 
 
+def ae_results_through(results_end, latest_price, end_typed=False):
+    """Where a run's results end, as a plain statement (November 29, 2026): "Results through the October 30,
+    2026 close (November is still in progress)". results_end: the daily equity curve's last day. The note
+    names the month of the latest price when that month is later than the results' last one, since
+    run_backtest leaves out a month until it closes; it is left off when an end month was typed or no later
+    month's prices exist. Returns (statement, "the October 30, 2026 close", the note or "")."""
+    end = pd.Timestamp(results_end)
+    close = f"the {end:%B} {end.day}, {end:%Y} close"
+    note = ""
+    if not end_typed and latest_price is not None and not pd.isna(latest_price):
+        last = pd.Timestamp(latest_price)
+        if last.to_period("M") > end.to_period("M"):
+            note = f"{last:%B} is still in progress"
+    return "Results through " + close + (f" ({note})" if note else ""), close, note
+
+
 def ae_h3(title, sub_html="", right_html="", anchor=None):
     aid = f' id="{anchor}"' if anchor else ""
     sub = f'<div class="ae-h3-s">{sub_html}</div>' if sub_html else ""
@@ -5796,13 +5812,18 @@ def rc_fingerprint(daily_prices, params, end_date):
     # A run that reaches back before an equity seat's hand-off reads the stand-in too (EQUITY_SEAT_BEFORE),
     # so its saved runs from before the stand-in existed are not reused.
     _start = str(params.get("backtest_start", "") or "")
-    cols |= {s for s, until in equity_seat_standins(params).values() if _start < until}
+    _seats = {s for s, until in equity_seat_standins(params).values() if _start < until}
+    cols |= _seats
     g1 = params.get("g1") or {}
     if g1.get("enabled") and g1.get("fund"):
         cols.add(g1["fund"])
     lev = params.get("leverage_params") or {}
     if lev.get("ticker"):
         cols.add(lev["ticker"])
+    # A stand-in the run needs but the table lacks is named in the key (November 29, 2026). Without it the
+    # run holds the fund itself before the hand-off (equity_pool_for), so it must never share saved runs
+    # with a run that has it. Keys of runs that have the column are unchanged.
+    _gone = sorted(s for s in _seats if s not in daily_prices.columns)
     cols = sorted(c for c in cols if c in daily_prices.columns)
     end_date = pd.Timestamp(end_date)
     dates = market_trading_dates(daily_prices)
@@ -5811,7 +5832,7 @@ def rc_fingerprint(daily_prices, params, end_date):
     hash_end = later[after - 1] if after > 0 else end_date
     rets = daily_prices[cols].loc[:hash_end].ffill().pct_change().round(8) + 0.0
     digest = _rc_hashlib.sha1(pd.util.hash_pandas_object(rets, index=True).values.tobytes()).hexdigest()[:20]
-    return f"{digest}-{','.join(cols)}-{after}"
+    return f"{digest}-{','.join(cols + [s + '(missing)' for s in _gone])}-{after}"
 
 
 def rc_base_key(params, fingerprint):
@@ -6780,8 +6801,9 @@ def _rc_pill_html(p):
             f'{RC_GLYPHS[p["glyph"]]}</span><span>{_rc_html.escape(p["text"])}</span></span>')
 
 
-def rc_render_html(A, settings, stats, cmp=None):
-    """The whole panel as one HTML string (no blank lines, so Markdown leaves it alone)."""
+def rc_render_html(A, settings, stats, cmp=None, through=""):
+    """The whole panel as one HTML string (no blank lines, so Markdown leaves it alone). through: where the
+    run's results end, for the top bar (ae_results_through; November 29, 2026)."""
     esc = _rc_html.escape
 
     def axis_label(name):
@@ -6798,6 +6820,8 @@ def rc_render_html(A, settings, stats, cmp=None):
     h.append("".join(f'<span class="rc-chip">{esc(k)} {esc(v)}</span>' for k, v in settings.items()))
     if A.get("chip_b"):
         h.append(f'<span class="rc-chip">{esc(A["chip_b"])}</span>')
+    if through:
+        h.append(f'<span class="rc-muted">{esc(through)}</span>')
     h.append(f'<span class="rc-muted" style="margin-left:auto">{esc(runs_text)}</span></div>')
 
     if cmp:
@@ -6902,8 +6926,9 @@ def rc_render_html(A, settings, stats, cmp=None):
 
 
 def rc_show_panel(daily_prices, monthly_prices, params, results_df, daily_equity, strat_metrics, mode, extras=(),
-                  basket_b=None):
-    """Run the check and draw the Reality Check section (called from the results page)."""
+                  basket_b=None, through=""):
+    """Run the check and draw the Reality Check section (called from the results page). through: where the
+    run's results end, for the top bar (ae_results_through)."""
     ae_md(ae_head(
         "Reality Check", "How much of this result survives",
         "The settings moved a little in each direction. Every figure is a backtest: the same run repeated "
@@ -6953,7 +6978,7 @@ def rc_show_panel(daily_prices, monthly_prices, params, results_df, daily_equity
         st.session_state["rc_last_run"] = now
     except Exception:
         cmp = None
-    st.markdown(rc_render_html(A, settings, stats, cmp), unsafe_allow_html=True)
+    st.markdown(rc_render_html(A, settings, stats, cmp, through), unsafe_allow_html=True)
     lines = [
         "Neighbors' average: the lookbacks one month away on each leg, on this trade day and the days either "
         f"side of it ({A['block_n']} runs). Typical nearby run: the median of the same lookbacks on 21 trade "
@@ -7006,8 +7031,18 @@ def rc_show_panel(daily_prices, monthly_prices, params, results_df, daily_equity
 # and unticking "Compare with the default settings" in the sidebar switches
 # all of it off.
 #
+# November 29, 2026: the default run's table carries the equity seat
+# stand-ins a default run's own table carries (ds_default_standins; DEVXJ_X
+# for EMXC before 1993). Until then a start before 1993 read a table without
+# DEVXJ_X, so the Default settings column could hold EMXC's backfill where a
+# default run holds the stand-in, and the two versions shared one saved-run
+# key; whichever was saved first was shown. rc_fingerprint now names a needed
+# stand-in that is missing, and a real default run replaces a saved entry
+# whose monthly returns differ.
+#
 # Build and checks:
 # C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Default Settings Compare 2026-11-20\
+# C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Default Run Fix 2026-11-29\
 
 # The app's starting settings. The sidebar's widgets read these, so the
 # default run and a run made without touching the sidebar cannot drift apart.
@@ -7072,6 +7107,13 @@ def ds_default_tickers():
     for chain in ds_default_backfill_rules().values():
         need.extend(chain)
     return sorted(set(need))
+
+
+def ds_default_standins():
+    """The default settings' equity seat stand-ins: {fund: (stand-in, the fund's first holding month)}
+    (EQUITY_SEAT_BEFORE). download_data loads each with its fund, so a default run's table carries it, and
+    the default run's table must too (November 29, 2026)."""
+    return equity_seat_standins(ds_default_params(""))
 
 
 def ds_default_params(backtest_start, backtest_end=""):
@@ -7223,25 +7265,32 @@ def ds_plan_prices(daily_prices, run_rules, extra=()):
     """How the default run gets its price table, decided before the run's own Backfill Rules are applied.
 
     daily_prices is the run's table as downloaded, with the default run's own tickers (extra: the ones the
-    run itself did not need) still in it. Returns {"cols", "share", "raw"}. share: the run's finished table
-    can serve, read through the default run's columns, because the run has every default ticker of its
-    own, builds each of them by the default rules, and trades on the same calendar. Otherwise raw holds a
-    copy of the default run's columns, taken now, for ds_build_prices. Raises when a default ticker has no
-    prices.
+    run itself did not need) still in it. Returns {"cols", "share", "raw", "absent"}. cols: the default
+    tickers and the default settings' equity seat stand-ins in the table (ds_default_standins), the columns
+    of a default run's own table. share: the run's finished table can serve, read through those columns,
+    because the run has every default ticker of its own, builds each of them by the default rules, and
+    trades on the same calendar. Otherwise raw holds a copy of those columns, taken now, for
+    ds_build_prices. absent: stand-ins the table lacks (ds_prepare stops when the period needs one). Raises
+    when a default ticker has no prices.
     """
     want = ds_default_tickers()
     missing = [c for c in want if c not in daily_prices.columns or daily_prices[c].dropna().empty]
     if missing:
         raise MissingPriceDataError("no prices for " + ", ".join(missing))
+    # The stand-ins (November 29, 2026): without them the default settings hold the fund itself before its
+    # hand-off, which is not what a default run holds.
+    seats = [s for s, _until in ds_default_standins().values() if s not in want]
+    cols = sorted(set(want) | {s for s in seats if s in daily_prices.columns})
     base_rules = ds_default_backfill_rules()
     share = False
     if not extra:
         mine = [(k, list(v)) for k, v in run_rules.items() if k in base_rules]
         others = [k for k in run_rules if k not in base_rules]
         share = (mine == [(k, list(v)) for k, v in base_rules.items()]
-                 and not any(k in want for k in others)
-                 and market_trading_dates(daily_prices).equals(market_trading_dates(daily_prices[want])))
-    return {"cols": want, "share": share, "raw": None if share else daily_prices[want].copy()}
+                 and not any(k in cols for k in others)
+                 and market_trading_dates(daily_prices).equals(market_trading_dates(daily_prices[cols])))
+    return {"cols": cols, "share": share, "raw": None if share else daily_prices[cols].copy(),
+            "absent": [s for s in seats if s not in cols]}
 
 
 def ds_build_prices(raw_prices, rules):
@@ -7433,13 +7482,19 @@ def ds_prepare(params, run_rules, plan, run_daily, strat_returns, strat_metrics,
     own = ds_default_params(params["backtest_start"], end)
     state["default"] = ds_signature(params, run_rules) == ds_signature(own, base_rules)
     if state["default"]:
-        # A default run is the default run for its period: save it, so a changed setting finds it.
+        # A default run is the default run for its period: save it, so a changed setting finds it. It also
+        # replaces a saved entry under its key whose monthly returns differ (November 29, 2026).
         try:
             if (plan is not None and plan["share"] and len(strat_returns.dropna()) > 0
                     and not ds_month_closing(run_daily[plan["cols"]])):
                 _rc_k, key = ds_keys(run_daily[plan["cols"]], own)
                 cache = ds_cache_load()
-                if key not in cache:
+                old = cache.get(key)
+                r_now = strat_returns.dropna().astype(float)
+                r_old = old.get("r") if isinstance(old, dict) else None
+                same = (isinstance(r_old, pd.Series) and "deq" in old
+                        and r_old.index.equals(r_now.index) and np.array_equal(r_old.values, r_now.values))
+                if not same:
                     cache[key] = ds_entry(strat_returns, trade_df, daily_equity, rf_monthly)
                     ds_cache_save(cache)
         except Exception:
@@ -7455,6 +7510,17 @@ def ds_prepare(params, run_rules, plan, run_daily, strat_returns, strat_metrics,
     base_params = ds_default_params(start, end)
     state["changes"] = (ds_changes(params, run_rules, base_params, base_rules)
                         or ["A setting this card does not name"])
+    # A stand-in the period needs but the prices lack: no comparison, rather than a default run that holds
+    # the fund itself where a default run holds the stand-in (November 29, 2026).
+    gone = [(f, s, until) for f, (s, until) in equity_seat_standins(base_params).items()
+            if str(base_params["backtest_start"]) < until and s not in plan["cols"]]
+    if gone:
+        state["error"] = ("The default settings hold "
+                          + "; ".join(f"{s} in place of {f} before {pd.Period(u, 'M').strftime('%B %Y')}"
+                                      for f, s, u in gone)
+                          + ", and this run's prices do not include "
+                          + ", ".join(s for _f, s, _u in gone) + ".")
+        return state
     base_daily, base_monthly = ds_finish_prices(plan, run_daily)
     rf_base = base_monthly["BIL"].pct_change() if "BIL" in base_monthly.columns else None
     entry, fresh, rc_k = ds_get_run(base_daily, base_monthly, base_params, rf_base)
@@ -9211,8 +9277,15 @@ if run_button:
                             f"{'a.m.' if _now.hour < 12 else 'p.m.'}")
                     _px_col = daily_prices[BENCHMARK_TICKER].dropna() if BENCHMARK_TICKER in daily_prices.columns else daily_prices
                     _last_px = _px_col.index.max()
+                    # Where the results end: the daily equity curve's last day, which is before the latest
+                    # price while a month is in progress (November 29, 2026).
+                    _res_end = (daily_equity.index.max() if daily_equity is not None and len(daily_equity)
+                                else strat_returns.index[-1])
+                    _res_text, _res_close, _res_note = ae_results_through(
+                        _res_end, _last_px, bool(str(params.get("backtest_end", "") or "").strip()))
                     ae_md('<div class="ae-status"><span><span class="ae-dot"></span>Backtest ran ' + ae_esc(_ran) + "</span>"
-                          f"<span>Prices through the {_last_px:%b} {_last_px.day}, {_last_px:%Y} close</span>"
+                          f"<span>{ae_esc(_res_text)}</span>"
+                          f"<span>Latest prices: the {_last_px:%B} {_last_px.day}, {_last_px:%Y} close</span>"
                           + (f"<span>Results logged to {ae_esc(os.path.basename(RESULTS_FILE))}</span>" if _ae_logged else "")
                           + "</div>")
 
@@ -9313,7 +9386,8 @@ if run_button:
                     _n_m = len(strat_returns)
                     _span = f"{_n_m / 12:.0f} years" if _n_m >= 24 else f"{_n_m} months"
                     _p0, _p1 = strat_returns.index[0], strat_returns.index[-1]
-                    _eyebrow = (f"Backtest · {_p0:%B %Y} to {_p1:%B %Y} · "
+                    _eyebrow = (f"Backtest · {_p0:%B %Y} through {_res_close}"
+                                + (f" ({_res_note})" if _res_note else "") + " · "
                                 + ("net of trading costs" if cost_per_side > 0 else "gross, no trading costs")
                                 + (" · leveraged" if leverage_enabled else ""))
                     _spy_cagr, _spy_dd = _ae_num(bench_metrics, "CAGR"), _ae_dd(bench_metrics)
@@ -9944,7 +10018,7 @@ if run_button:
                                 ("Trade day", exec_timing_label),
                                 ("Rebalance", rebal_text(params, cap=True)),
                                 ("Trading cost", f"{cost_per_side:.2%} per side" if cost_per_side > 0 else "None (gross)"),
-                                ("Period", f"{_p0:%Y-%m} to {_p1:%Y-%m}")]
+                                ("Period", f"{_p0:%Y-%m} to {_p1:%Y-%m}. {_res_text}")]
                         if _sensitivity_run:
                             _set.append(("Sensitivity run", _sensitivity_note))
                         if leverage_params_ui.get("enabled", False):
@@ -10059,7 +10133,8 @@ if run_button:
                             _rc_A = None
                             try:
                                 _rc_A, _rc_stats = rc_show_panel(daily_prices, monthly_prices, params, results_df,
-                                                                 daily_equity, strat_metrics, rc_mode, rc_extras, basket_b)
+                                                                 daily_equity, strat_metrics, rc_mode, rc_extras, basket_b,
+                                                                 through=_res_text)
                                 _ov_tiles.markdown(_ae_tiles_html(_rc_A.get("tiles"), ""), unsafe_allow_html=True)
                             except Exception as _rc_exc:
                                 _rc_A = None
