@@ -5665,6 +5665,7 @@ HL_HEIGHT = 420                             # every chart on the tab, one per ro
 HL_BLOCK = 60                               # five-year blocks, counted back from the last month
 HL_BLOCK_MIN = 24                           # a leftover shorter than this joins the oldest whole block
 HL_LEVEL = 0.0005                           # a yearly gap under 0.05 pts counts as level
+HL_LEVEL_BAR = 0.04                         # a level year's thin bar: this share of the largest gap (Nov 30, 2026)
 HL_SGAP_AXIS = 3.0                          # the Sortino gap's axis stops at 3 either way when it goes past
 
 
@@ -5910,6 +5911,20 @@ def hl_fig_years(yt, bears=None, w=None):
                              marker=dict(color=color, opacity=opac, pattern=pat, line=dict(width=0)),
                              hovertext=tx, hovertemplate="%{hovertext}<extra></extra>"))
         tags.append(v_i)
+        # Years with about the same result (Tyler, November 30, 2026): their bar has no height and drew nothing,
+        # so the year looked missing. Each gets a thin gray bar across the zero line, its year's width, with the
+        # same hover, and a key.
+        lvl = [i for i, g in enumerate(y) if np.isfinite(g) and abs(g) <= HL_LEVEL]
+        if lvl:
+            fin = np.abs(y[np.isfinite(y)])
+            h = max(float(fin.max()), 0.01) * HL_LEVEL_BAR
+            fig.add_trace(go.Bar(x=[mid[i] for i in lvl], y=[h] * len(lvl), base=[-h / 2] * len(lvl),
+                                 width=[wid[i] for i in lvl], name="About the same", showlegend=True,
+                                 visible=(v_i == 0), legendrank=1001,
+                                 marker=dict(color="#8A8F98", opacity=[opac[i] for i in lvl], line=dict(width=0),
+                                             pattern=dict(pat, shape=[pat["shape"][i] for i in lvl])),
+                                 hovertext=[tx[i] for i in lvl], hovertemplate="%{hovertext}<extra></extra>"))
+            tags.append(v_i)
         for nm, c in ((up_name, AE_GAIN), (down_name, AE_LOSS)):
             fig.add_trace(go.Bar(x=[None], y=[None], name=nm, marker=dict(color=c, opacity=0.9), hoverinfo="skip",
                                  showlegend=True, visible=(v_i == 0)))
@@ -10836,11 +10851,15 @@ if run_button:
                             # 2. Year by year
                             _yt = hl_years(_ha, _hb, _h_deq_a, _hd_deq)
                             _y_lost = _yt[_yt["b"] < 0]
+                            _y_level = bool(((_yt["gap"].abs() <= HL_LEVEL)
+                                             | (_yt["dd_gap"].abs() <= HL_LEVEL)).any())    # November 30, 2026
                             _y_part = [f"{_row.year} covers {_row.first:%B} to {_row.last:%B}"
                                        for _row in _yt.itertuples() if _row.months < 12]
                             _hl_card("hl_years", "hl-years", "Year by year",
                                      ae_esc(f"Each bar is this run's calendar-year return minus {_ds_w['poss']}. "
                                             "Green when this run did better, red when it did worse."
+                                            + (" A thin gray bar across the zero line is a year with about the same "
+                                               "result (within 0.05 points)." if _y_level else "")
                                             + (f" Hatched bars are years {_ds_w['the']} lost money." if len(_y_lost) else "")
                                             + (" Faint, narrower bars are part years: " + "; ".join(_y_part) + "."
                                                if _y_part else "")
