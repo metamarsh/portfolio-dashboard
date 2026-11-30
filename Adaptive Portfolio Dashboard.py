@@ -5151,6 +5151,9 @@ DDC_PAIR_W = 0.36         # each paired bar's thickness, as a share of its row
 DDC_PAIR_GAP = 0.06       # the space between a row's two bars, as a share of the row
 DDC_LEFT = 232            # px for the row labels
 DDC_BACKTEST = "#B3ACD8"  # this backtest's drawdowns: a light tint of the strategy's indigo
+DDC_DS_FILL = "rgba(145,137,188,0.16)"  # the default settings' bars: a pale fill inside a #9189BC outline, so this
+                                        # backtest's solid bar reads as the main one (November 29, 2026)
+DDC_KEY_H = 30            # px for the colour key, which sits under the top title (November 29, 2026)
 DDC_BAND = "#F1EFF8"
 DDC_BAND_EDGE = "#C9C3E3"
 DDC_BENCH = [("80/20", "AOA"), ("S&P 500", "SPY")]
@@ -5331,6 +5334,8 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     With the default run given (ds, from ds_chart_run; November 29, 2026), each row pairs this run's bar with the
     default settings' deepest fall over the same dates (ddc_pairs), a fall of 10% or more in the default
     settings alone gets a row of its own, and the lower part adds the default settings' worst drawdown.
+    The default settings' bars are outlined and pale, the key sits under the top title, and the top paired row
+    says which bar is which (November 29, 2026, later).
     Returns (figure, the heading's sub-line as HTML)."""
     from plotly.subplots import make_subplots
 
@@ -5405,7 +5410,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     if eps_b:
         p, t, r, d = min(eps_b, key=lambda x: x[3])
         nm = f"{DS_COLUMN} (backtest)"
-        bottom.append(dict(mag=-d * 100.0, color=BRAND_PURPLE_FADE, text=ae_neg(f"{d:.1%}"),
+        bottom.append(dict(mag=-d * 100.0, color=DDC_DS_FILL, edge=BRAND_PURPLE_FADE, text=ae_neg(f"{d:.1%}"),
                            label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_text(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
     for key, ticker in DDC_BENCH:
         series = spy_daily_equity if ticker == "SPY" else next(
@@ -5431,6 +5436,13 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     left = 206 if mob else DDC_LEFT
     if mob:
         M_T, GAP, M_R = 76, 94, 52
+    # The colour key sits under the top title, beside the bars it names (November 29, 2026; it was under the
+    # lower part's axis), saying which bar of a pair is which. On a phone a pair's names take two lines.
+    keys = ([("This backtest" + (" (upper bar)" if ds_e is not None else ""), DDC_BACKTEST, DDC_BACKTEST)]
+            + ([(f"{DS_COLUMN} (lower bar)", DDC_DS_FILL, BRAND_PURPLE_FADE)] if ds_e is not None else [])
+            + ([("Live account", BRAND_PURPLE, BRAND_PURPLE)] if live is not None else []))
+    key_h = DDC_KEY_H + (22 if mob and ds_e is not None else 0)
+    M_T, M_B = M_T + key_h, M_B - DDC_KEY_H
     plot_h = (n1 + n2) * DDC_ROW + GAP
     row_heights = [n1, n2]
     if ds_e is not None:
@@ -5450,7 +5462,10 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
                        offset=[-(DDC_PAIR_W + DDC_PAIR_GAP / 2) if "ds_mag" in r else -0.29 for r in rows])
         fig.add_trace(go.Bar(
             x=[r["mag"] for r in rows], y=ys, orientation="h", **geo,
-            marker=dict(color=[r["color"] for r in rows], cornerradius=6),
+            marker=dict(color=[r["color"] for r in rows], cornerradius=6,
+                        **({"line": dict(color=[r.get("edge", r["color"]) for r in rows],
+                                         width=[1.5 if "edge" in r else 0 for r in rows])}
+                           if any("edge" in r for r in rows) else {})),
             text=[r["text"] for r in rows], textposition="outside", cliponaxis=False,
             textfont=dict(size=13 if mob else 14, color=[BRAND_PURPLE if r.get("now") else AE_INK for r in rows]),
             hovertext=[r["hover"] for r in rows], hovertemplate="%{hovertext}<extra></extra>", showlegend=False,
@@ -5460,7 +5475,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
             fig.add_trace(go.Bar(
                 x=[rows[i]["ds_mag"] for i in pr], y=[ys[i] for i in pr], orientation="h",
                 width=DDC_PAIR_W, offset=DDC_PAIR_GAP / 2,
-                marker=dict(color=BRAND_PURPLE_FADE, cornerradius=6),
+                marker=dict(color=DDC_DS_FILL, cornerradius=6, line=dict(color=BRAND_PURPLE_FADE, width=1.5)),
                 text=[rows[i]["ds_text"] for i in pr], textposition="outside", cliponaxis=False,
                 textfont=dict(size=12.5 if mob else 13, color=AE_DS_TEXT),
                 hovertext=[rows[i]["ds_hover"] for i in pr], hovertemplate="%{hovertext}<extra></extra>",
@@ -5503,25 +5518,25 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         title_top = (f"Every drawdown of 10% or more in either run, {start:%b %Y} to {end:%b %Y}"
                      + (", and the live account now" if live is not None else ""))
         title_bottom = "Worst drawdown over the same period: both runs and the market"
-    for y, text in ((fig.layout.yaxis.domain[1], title_top), (fig.layout.yaxis2.domain[1], title_bottom)):
+    for y, text, lift in ((fig.layout.yaxis.domain[1], title_top, 14 + key_h),
+                          (fig.layout.yaxis2.domain[1], title_bottom, 14)):
         html_text = ae_esc(text)
         if mob:
             html_text = html_text.replace(", ", ",<br>", 1).replace(": ", ":<br>", 1)
         fig.add_annotation(x=0, y=y, xref="paper", yref="paper", xanchor="left", yanchor="bottom", xshift=-(left - 4),
-                           yshift=14, showarrow=False, align="left", text=f"<b>{html_text}</b>",
+                           yshift=lift, showarrow=False, align="left", text=f"<b>{html_text}</b>",
                            font=dict(size=14 if mob else 15, color=AE_INK, family=AE_SANS))
-    keys = ([("This backtest", DDC_BACKTEST)] + ([(DS_COLUMN, BRAND_PURPLE_FADE)] if ds_e is not None else [])
-            + ([("Live account", BRAND_PURPLE)] if live is not None else []))
-    for name, color in keys:
+    for name, color, edge in keys:
         fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=name + " ",
-                                 marker=dict(symbol="square", size=14, color=color, line=dict(color=color, width=1)),
+                                 marker=dict(symbol="square", size=14, color=color,
+                                             line=dict(color=edge, width=1.5 if edge != color else 1)),
                                  hoverinfo="skip"), row=1, col=1)
     fig.update_layout(
         height=height, paper_bgcolor="#ffffff", plot_bgcolor="#ffffff",
         font=dict(family=AE_SANS, size=13, color=AE_AXIS),
         margin=dict(t=M_T, b=M_B, l=left, r=M_R), hovermode="closest",
-        legend=dict(orientation="h", xref="container", yref="container", x=0.5, xanchor="center",
-                    y=14 / height, yanchor="bottom", font=dict(size=13, color=AE_BODY),
+        legend=dict(orientation="h", xref="container", yref="container", x=0, xanchor="left",
+                    y=1 - (M_T - key_h - 8) / height, yanchor="top", font=dict(size=13, color=AE_BODY),
                     itemsizing="constant", itemclick=False, itemdoubleclick=False),
         hoverlabel=dict(bgcolor="#ffffff", bordercolor=AE_CARD, font=dict(family=AE_SANS, size=13, color=AE_INK)),
     )
@@ -5539,7 +5554,8 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         parts.append(f"No drawdown of 10% or more from {start:%B %Y} to {end:%B %Y}.")
     if ds_e is not None:
         big_b = sorted([x for x in eps_b if x[3] <= -DDC_MIN], key=lambda x: x[3])
-        said = "The lower bar in each row is the default settings' deepest fall over the same dates."
+        said = ("In each row the upper, solid bar is this backtest and the lower, outlined bar is the default "
+                "settings' deepest fall over the same dates.")
         if big_b:
             pb, tb, _rb, db = big_b[0]
             n_b = len(big_b)
