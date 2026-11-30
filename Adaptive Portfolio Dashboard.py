@@ -5607,16 +5607,372 @@ def ae_fig_lines(lines, height=300, yfmt=None, ref=None, yrange=None, fills=None
     return fig
 
 
-def ae_fig_underwater(uw_s, uw_b, lev_tag=""):
+def ae_fig_underwater(uw_s, uw_b, lev_tag="", uw_ds=None, height=300):
+    """Months since the last month-end high, as bars. uw_ds (November 29, 2026): the default run's, drawn as the
+    default settings' dashed line, stepped to sit on the bars."""
     fig = go.Figure()
     spy = AE_BENCH_NAMES.get(BENCHMARK_TICKER, BENCHMARK_TICKER) + lev_tag
     fig.add_trace(go.Bar(x=uw_b.index, y=uw_b.values, name=ae_esc(spy), marker=dict(color=BRAND_INDIGO, opacity=0.55),
                          hovertemplate=f"{ae_esc(spy)}: %{{y}} months<extra></extra>"))
     fig.add_trace(go.Bar(x=uw_s.index, y=uw_s.values, name="Strategy", marker=dict(color=BRAND_PURPLE, opacity=0.9),
                          hovertemplate="Strategy: %{y} months<extra></extra>"))
-    ae_layout(fig, height=300)
+    if uw_ds is not None and len(uw_ds):
+        fig.add_trace(go.Scatter(x=uw_ds.index, y=uw_ds.values, mode="lines", name=DS_COLUMN,
+                                 line=dict(color=BRAND_PURPLE_FADE, width=2.2, dash=AE_DS_DASH, shape="hvh"),
+                                 hovertemplate=f"{DS_COLUMN}: %{{y}} months<extra></extra>"))
+    ae_layout(fig, height=height)
     fig.update_layout(barmode="overlay", bargap=0, legend=dict(y=-0.16, font=dict(size=11.5)))
     return fig
+
+
+# ---- Strategy Health: where the difference comes from (November 29, 2026) ----
+# Tyler's request of November 29, 2026: on the Strategy Health tab, show WHEN a changed setting beats or trails
+# the default settings. A top section (only when the default run is drawn, see ds_chart_run) shows this run's
+# growth over the default run's, calendar-year gaps (in return, or in the worst fall inside each year), five-year
+# blocks, and rolling Sortino and return gaps; the six health charts carry the default run as a dashed line, one
+# chart per row. Nothing more is run: it draws the default run the comparison already has. Every time chart on
+# the tab also shades the S&P 500's bear markets: falls of 20% or more on daily closes (the page's own S&P 500
+# line, dividends included, with its stand-in before 1993), from the peak to the low. Build and checks:
+# C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Strategy Health Compare 2026-11-29\
+HL_BEAR_MIN = 0.20                          # a bear market: a fall of 20% or more from a high
+HL_BEAR_FILL = "rgba(120,113,105,0.13)"     # the bands, a warm gray under the data
+HL_BEAR_KEY = "rgba(120,113,105,0.30)"      # their legend swatch, a shade darker so it shows on white
+HL_BEAR_NAME = "S&P 500 bear market"
+HL_UP_FILL = "rgba(31,138,76,0.22)"         # AE_GAIN at 0.22, as on the Excess return chart
+HL_DOWN_FILL = "rgba(184,67,47,0.22)"       # AE_LOSS at 0.22
+HL_FAINT = "rgba(28,27,25,0.35)"            # the faint 24-month line
+HL_HEIGHT = 420                             # every chart on the tab, one per row
+HL_BLOCK = 60                               # five-year blocks, counted back from the last month
+HL_BLOCK_MIN = 24                           # a leftover shorter than this joins the oldest whole block
+HL_LEVEL = 0.0005                           # a yearly gap under 0.05 pts counts as level
+HL_SGAP_AXIS = 3.0                          # the Sortino gap's axis stops at 3 either way when it goes past
+
+
+def hl_bears(px, min_fall=HL_BEAR_MIN):
+    """Falls of min_fall or more in a daily price series: [(peak date, low date, fall)], peak to low. A fall
+    ends when the series makes a new high; the last one may still be open."""
+    px = pd.Series(px).dropna()
+    px = px[px > 0]
+    out = []
+    if len(px) < 2:
+        return out
+    pk_v, pk_d = float(px.iloc[0]), px.index[0]
+    lo_v, lo_d = pk_v, pk_d
+    deep = False
+    for d, v in zip(px.index, px.values.astype(float)):
+        if v > pk_v:
+            if deep:
+                out.append((pk_d, lo_d, lo_v / pk_v - 1.0))
+                deep = False
+            pk_v, pk_d, lo_v, lo_d = v, d, v, d
+        elif v < lo_v:
+            lo_v, lo_d = v, d
+            if lo_v / pk_v - 1.0 <= -min_fall:
+                deep = True
+    if deep:
+        out.append((pk_d, lo_d, lo_v / pk_v - 1.0))
+    return out
+
+
+def hl_span(fig):
+    """The first and last date the figure's traces reach, or (None, None)."""
+    lo = hi = None
+    for t in fig.data:
+        x = getattr(t, "x", None)
+        if x is None or not len(x):
+            continue
+        v = pd.to_datetime(pd.Series(list(x)), errors="coerce").dropna()
+        if len(v):
+            lo = v.min() if lo is None else min(lo, v.min())
+            hi = v.max() if hi is None else max(hi, v.max())
+    return lo, hi
+
+
+def hl_bear_bands(fig, bears, lo=None, hi=None):
+    """Shades each bear market inside [lo, hi] (the figure's own dates when not given), under the data, and adds
+    one legend swatch. Returns the number of bands drawn."""
+    if fig is None or not bears:
+        return 0
+    if lo is None or hi is None:
+        f_lo, f_hi = hl_span(fig)
+        lo = f_lo if lo is None else lo
+        hi = f_hi if hi is None else hi
+    if lo is None or hi is None:
+        return 0
+    lo, hi = pd.Timestamp(lo), pd.Timestamp(hi)
+    n = 0
+    for pk, low, _fall in bears:
+        a, b = max(pd.Timestamp(pk), lo), min(pd.Timestamp(low), hi)
+        if a >= b:
+            continue
+        # add_shape with the dates as text: add_vrect, or a Timestamp in a shape, makes Plotly rewrite every
+        # trace's dates to the nanosecond (the same dates, but no longer the stored data they were)
+        fig.add_shape(type="rect", xref="x", yref="y domain", x0=f"{a:%Y-%m-%d}", x1=f"{b:%Y-%m-%d}", y0=0, y1=1,
+                      fillcolor=HL_BEAR_FILL, line=dict(width=0), layer="below")
+        n += 1
+    if n:
+        fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=HL_BEAR_NAME, showlegend=True,
+                                 marker=dict(symbol="square", size=12, color=HL_BEAR_KEY, line=dict(width=0)),
+                                 hoverinfo="skip", legendrank=2000))
+    return n
+
+
+def hl_rel_growth(r_a, r_b):
+    """This run's growth over the default run's on the months both have, starting at 1.0 the month before."""
+    idx = r_a.dropna().index.intersection(r_b.dropna().index)
+    if not len(idx):
+        return pd.Series(dtype=float)
+    rel = (1.0 + r_a.loc[idx].astype(float)).cumprod() / (1.0 + r_b.loc[idx].astype(float)).cumprod()
+    return pd.concat([pd.Series([1.0], index=[idx[0] - pd.offsets.MonthEnd(1)]), rel])
+
+
+def hl_window(deq, first, last):
+    """A daily curve over the months first..last (month-ends), led by its last value before the first month, so a
+    fall on the first day counts. None when there is no curve."""
+    if deq is None or len(deq) < 2:
+        return None
+    lo = pd.Timestamp(year=first.year, month=first.month, day=1)
+    inside = deq[(deq.index >= lo) & (deq.index <= last)]
+    before = deq[deq.index < lo]
+    if len(before):
+        inside = pd.concat([before.iloc[-1:], inside])
+    return inside if len(inside) > 1 else None
+
+
+def hl_worst(eq):
+    """The worst fall from a running high in a curve (a negative number), or NaN."""
+    if eq is None or len(eq) < 2:
+        return np.nan
+    v = eq.values.astype(float)
+    return float((v / np.maximum.accumulate(v) - 1.0).min())
+
+
+def hl_years(r_a, r_b, deq_a=None, deq_b=None):
+    """One row per calendar year on the months both runs have: each run's return and its worst fall inside the
+    year (from the year's starting value), the two gaps, and the months covered."""
+    idx = r_a.dropna().index.intersection(r_b.dropna().index)
+    rows = []
+    for y in sorted(set(idx.year)):
+        m = idx[idx.year == y]
+        ra = float((1.0 + r_a.loc[m].astype(float)).prod() - 1.0)
+        rb = float((1.0 + r_b.loc[m].astype(float)).prod() - 1.0)
+        da = hl_worst(hl_window(deq_a, m[0], m[-1]))
+        db = hl_worst(hl_window(deq_b, m[0], m[-1]))
+        rows.append({"year": int(y), "first": m[0], "last": m[-1], "months": len(m), "a": ra, "b": rb,
+                     "gap": ra - rb, "dd_a": da, "dd_b": db, "dd_gap": da - db})
+    return pd.DataFrame(rows, columns=["year", "first", "last", "months", "a", "b", "gap", "dd_a", "dd_b", "dd_gap"])
+
+
+def hl_blocks(idx, size=HL_BLOCK, min_len=HL_BLOCK_MIN):
+    """Blocks of `size` months counted back from the last month, so the latest is whole. A leftover shorter than
+    min_len at the start joins the oldest whole block. [(first month, last month, months)], oldest first."""
+    idx = pd.DatetimeIndex(idx)
+    n = len(idx)
+    if n == 0:
+        return []
+    spans = [(max(e - size, 0), e) for e in range(n, 0, -size)][::-1]
+    if len(spans) > 1 and spans[0][1] - spans[0][0] < min_len:
+        spans = [(0, spans[1][1])] + spans[2:]
+    return [(idx[s], idx[e - 1], e - s) for s, e in spans]
+
+
+def hl_block_rows(r_a, r_b, deq_a=None, deq_b=None, rf_a=None, rf_b=None):
+    """Sortino, CAGR and worst daily drawdown for both runs in each five-year block, by the Performance Summary's
+    own method (compute_metrics), the daily curve led by the block's starting value. A block that is the whole
+    run gives the Performance Summary's figures."""
+    idx = r_a.dropna().index.intersection(r_b.dropna().index)
+    rows = []
+    for first, last, n in hl_blocks(idx):
+        m = idx[(idx >= first) & (idx <= last)]
+        row = {"first": first, "last": last, "months": n}
+        for k, r, deq, rf in (("a", r_a, deq_a, rf_a), ("b", r_b, deq_b, rf_b)):
+            mm = compute_metrics(r.loc[m].astype(float), rf_monthly=rf, daily_equity=hl_window(deq, first, last))
+            dd = mm.get("Max Drawdown (Daily)", np.nan)
+            if dd is None or not np.isfinite(dd):
+                dd = mm.get("Max Drawdown", np.nan)
+            row[k] = (float(mm.get("Sortino Ratio", np.nan)), float(mm.get("CAGR", np.nan)), float(dd))
+        rows.append(row)
+    return rows
+
+
+def hl_held_text(a, b):
+    """Two runs' funds in one month, sorted, a fund only one of them held in bold: (this run, default run)."""
+    a, b = set(a or ()), set(b or ())
+
+    def fmt(s, other):
+        if not s:
+            return "nothing recorded"
+        return ", ".join(f"<b>{ae_esc(t)}</b>" if t not in other else ae_esc(t) for t in sorted(s))
+    return fmt(a, b), fmt(b, a)
+
+
+def hl_fig_rel(rel, held_a, held_b, bears=None):
+    """This run's growth over the default run's, green above 1 (ahead) and red below. Hover: each run's funds
+    that month."""
+    fig = go.Figure()
+    one = pd.Series(1.0, index=rel.index)
+    for part, color in ((rel.clip(lower=1.0), HL_UP_FILL), (rel.clip(upper=1.0), HL_DOWN_FILL)):
+        fig.add_trace(go.Scatter(x=one.index, y=one.values, mode="lines", line=dict(width=0),
+                                 hoverinfo="skip", showlegend=False))
+        fig.add_trace(go.Scatter(x=part.index, y=part.values, mode="lines", line=dict(width=0), fill="tonexty",
+                                 fillcolor=color, hoverinfo="skip", showlegend=False))
+    tx = []
+    for i, (d, v) in enumerate(rel.items()):
+        if i == 0:
+            tx.append("Start: both runs at 1.00")
+            continue
+        a, b = hl_held_text(held_a.get(f"{d:%Y-%m}"), held_b.get(f"{d:%Y-%m}"))
+        lead = (v - 1.0) * 100
+        tx.append(f"This run ÷ default settings: <b>{v:.2f}</b> ({abs(lead):.1f}% {'ahead' if lead >= 0 else 'behind'})"
+                  f"<br>This run held {a}<br>Default settings held {b}")
+    fig.add_trace(go.Scatter(x=rel.index, y=rel.values, mode="lines", name="This run ÷ default settings",
+                             line=dict(color=BRAND_PURPLE, width=2.2), hovertext=tx,
+                             hovertemplate="%{hovertext}<extra></extra>", showlegend=False))
+    hl_bear_bands(fig, bears)
+    ae_layout(fig, height=HL_HEIGHT, yfmt=".2f")
+    fig.add_hline(y=1.0, line=dict(color="#9CA3AF", width=1, dash="dot"))
+    fig.update_layout(legend=dict(y=-0.16, font=dict(size=11.5)))
+    return fig
+
+
+def hl_fig_years(yt, bears=None):
+    """Calendar-year gaps as bars, green when this run did better. Hatched: years the default settings lost money.
+    Part years are narrower and faint. Buttons switch between the return gap and the worst-drawdown gap."""
+    fig = go.Figure()
+    if yt is None or not len(yt):
+        return fig
+    lo = [pd.Timestamp(year=f.year, month=f.month, day=1) for f in yt["first"]]
+    hi = [pd.Timestamp(x) + pd.Timedelta(days=1) for x in yt["last"]]
+    mid = [a + (b - a) / 2 for a, b in zip(lo, hi)]
+    wid = [(b - a).total_seconds() * 1000.0 * 0.78 for a, b in zip(lo, hi)]
+    lost = [bool(v < 0) for v in yt["b"]]
+    opac = [0.45 if m < 12 else 0.9 for m in yt["months"]]
+    pat = dict(shape=["/" if x else "" for x in lost], fgcolor="rgba(255,255,255,0.9)", size=7, solidity=0.32,
+               fillmode="overlay")
+
+    def pct(v):
+        return ae_neg(f"{v:.1%}") if np.isfinite(v) else "n/a"
+
+    def head(row):
+        txt = f"<b>{row['year']}</b>"
+        if row["months"] < 12:
+            txt += f" (part year: {row['first']:%B} to {row['last']:%B})"
+        return txt
+
+    views = [("Return gap", "gap", "This run ahead", "This run behind"),
+             ("Worst drawdown gap", "dd_gap", "This run fell less", "This run fell more")]
+    if not np.isfinite(yt["dd_gap"].astype(float)).any():
+        views = views[:1]
+    tags = []
+    for v_i, (label, col, up_name, down_name) in enumerate(views):
+        y = yt[col].astype(float).values
+        color = [AE_GAIN if g > HL_LEVEL else AE_LOSS if g < -HL_LEVEL else BRAND_INDIGO for g in y]
+        tx = []
+        for row, g in zip(yt.to_dict("records"), y):
+            if col == "gap":
+                t = (f"{head(row)}<br>This run {pct(row['a'])}, default settings {pct(row['b'])}"
+                     f"<br>Gap {ae_neg(f'{g * 100:+.1f}')} pts")
+            else:
+                if not np.isfinite(g):
+                    verdict = ""
+                elif abs(g) <= HL_LEVEL:
+                    verdict = "<br>About the same fall"
+                else:
+                    verdict = f"<br>This run fell {abs(g) * 100:.1f} pts {'less' if g > 0 else 'more'}"
+                t = f"{head(row)}<br>Worst drawdown: this run {pct(row['dd_a'])}, default settings {pct(row['dd_b'])}{verdict}"
+            if row["b"] < 0:
+                t += "<br>The default settings lost money this year"
+            tx.append(t)
+        fig.add_trace(go.Bar(x=mid, y=y, width=wid, name=label, showlegend=False, visible=(v_i == 0),
+                             marker=dict(color=color, opacity=opac, pattern=pat, line=dict(width=0)),
+                             hovertext=tx, hovertemplate="%{hovertext}<extra></extra>"))
+        tags.append(v_i)
+        for nm, c in ((up_name, AE_GAIN), (down_name, AE_LOSS)):
+            fig.add_trace(go.Bar(x=[None], y=[None], name=nm, marker=dict(color=c, opacity=0.9), hoverinfo="skip",
+                                 showlegend=True, visible=(v_i == 0)))
+            tags.append(v_i)
+    if any(lost):
+        fig.add_trace(go.Bar(x=[None], y=[None], name="Default settings lost money that year", hoverinfo="skip",
+                             showlegend=True,
+                             marker=dict(color="#8A8F98", pattern=dict(shape="/", fgcolor="#ffffff", size=7,
+                                                                       solidity=0.32, fillmode="overlay"))))
+        tags.append("all")
+    if hl_bear_bands(fig, bears, mid[0] - (hi[0] - lo[0]) * 0.39, mid[-1] + (hi[-1] - lo[-1]) * 0.39):
+        tags.append("all")
+    ae_layout(fig, height=HL_HEIGHT, yfmt="+.0%", xhover=None, top=46 if len(views) > 1 else 12)
+    fig.update_layout(hovermode="closest", barmode="overlay", legend=dict(y=-0.2, font=dict(size=11.5)))
+    fig.update_xaxes(type="date", showspikes=False)
+    fig.update_yaxes(zeroline=True, zerolinecolor=AE_CONTROL, zerolinewidth=1)
+    if len(views) > 1:
+        fig.update_layout(updatemenus=ae_buttons(
+            [v[0] for v in views],
+            [[{"visible": [t == "all" or t == v_i for t in tags]}] for v_i in range(len(views))]))
+    return fig
+
+
+def hl_fig_gap(views, yfmt, tickfmt, bears=None, yrange=None):
+    """Rolling gaps between this run and the default settings, green above zero (this run ahead), red below.
+    views: [(button label, (name, series), (faint name, faint series) or None)]; buttons when there are two.
+    yrange: where the axis stops (the hover still shows the full value)."""
+    fig = go.Figure()
+    tags = []
+    for v_i, (label, main, faint) in enumerate(views):
+        name, s = main
+        s = s.dropna()
+        for part, color in ((s.clip(lower=0), HL_UP_FILL), (s.clip(upper=0), HL_DOWN_FILL)):
+            fig.add_trace(go.Scatter(x=part.index, y=part.values, mode="lines", line=dict(width=0), fill="tozeroy",
+                                     fillcolor=color, hoverinfo="skip", showlegend=False, visible=(v_i == 0)))
+            tags.append(v_i)
+        if faint is not None:
+            f_name, f_s = faint
+            f_s = f_s.dropna()
+            fig.add_trace(go.Scatter(x=f_s.index, y=f_s.values, mode="lines", name=ae_esc(f_name),
+                                     line=dict(color=HL_FAINT, width=1.1), visible=(v_i == 0), legendrank=1001,
+                                     hovertemplate=f"{ae_esc(f_name)}: %{{y:{yfmt}}}<extra></extra>"))
+            tags.append(v_i)
+        fig.add_trace(go.Scatter(x=s.index, y=s.values, mode="lines", name=ae_esc(name),
+                                 line=dict(color=AE_INK, width=1.6), visible=(v_i == 0),
+                                 hovertemplate=f"{ae_esc(name)}: %{{y:{yfmt}}}<extra></extra>"))
+        tags.append(v_i)
+    if hl_bear_bands(fig, bears):
+        tags.append("all")
+    ae_layout(fig, height=HL_HEIGHT, yfmt=tickfmt, top=46 if len(views) > 1 else 12, yrange=yrange)
+    fig.add_hline(y=0.0, line=dict(color="#9CA3AF", width=1, dash="dot"))
+    fig.update_layout(legend=dict(y=-0.16, font=dict(size=11.5)))
+    if len(views) > 1:
+        fig.update_layout(updatemenus=ae_buttons(
+            [v[0] for v in views],
+            [[{"visible": [t == "all" or t == v_i for t in tags]}] for v_i in range(len(views))]))
+    return fig
+
+
+def hl_scorecard(rows):
+    """The five-year blocks as a table (this run first, then the default settings, then the gap) and the counts
+    of blocks where this run is better, by the same margins the pills call level: (html, counts)."""
+    cnt = {"n": len(rows), "s": 0, "c": 0, "d": 0}
+
+    def fmt(v, kind):
+        if not np.isfinite(v):
+            return "n/a"
+        return ae_neg(f"{v:.2f}") if kind == "ratio" else ae_neg(f"{v:.1%}")
+
+    def cell(a, b, kind):
+        return (f'<td><div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap">'
+                f'<span style="white-space:nowrap"><b>{fmt(a, kind)}</b> <span style="color:{AE_BODY}">vs {fmt(b, kind)}'
+                f'</span></span>{ae_gap_pill(a, b, kind, True, 2)}</div></td>')
+
+    body = []
+    for row in rows:
+        (sa, ca, da), (sb, cb, db) = row["a"], row["b"]
+        cnt["s"] += int(np.isfinite(sa) and np.isfinite(sb) and sa - sb >= 0.005)
+        cnt["c"] += int(np.isfinite(ca) and np.isfinite(cb) and (ca - cb) * 100 >= 0.05)
+        cnt["d"] += int(np.isfinite(da) and np.isfinite(db) and (abs(db) - abs(da)) * 100 >= 0.05)
+        body.append(f'<tr><td class="l"><div style="font-weight:600;white-space:nowrap">{row["first"]:%b %Y} – '
+                    f'{row["last"]:%b %Y}</div><div class="ae-small">{row["months"]} months</div></td>'
+                    + cell(sa, sb, "ratio") + cell(ca, cb, "pct") + cell(da, db, "dd") + "</tr>")
+    html_out = ('<div class="ae-tbl"><table><thead><tr><th>Period</th><th>Sortino</th><th>Return a year (CAGR)</th>'
+                '<th>Worst daily drawdown</th></tr></thead><tbody>' + "".join(body) + "</tbody></table></div>")
+    return html_out, cnt
 
 
 def ae_fig_leverage(trade_df, leverage_params):
@@ -7637,7 +7993,9 @@ def ds_chart_run(state):
     if r is None or not len(r):
         return None
     note = "" if cmp.get("same") else f"The default settings' results run from {r.index[0]:%B %Y} to {r.index[-1]:%B %Y}."
-    return {"r": r, "deq": entry.get("deq"), "note": note}
+    # "held" ({"YYYY-MM": frozenset of tickers}, saved with every default run) and "rf" (its cash returns) feed
+    # the Strategy Health tab's comparison section (November 29, 2026).
+    return {"r": r, "deq": entry.get("deq"), "note": note, "held": entry.get("held") or {}, "rf": base.get("rf")}
 
 
 def ds_prepare(params, run_rules, plan, run_daily, strat_returns, strat_metrics, daily_equity, trade_df,
@@ -10038,11 +10396,23 @@ if run_button:
                     # STRATEGY HEALTH
                     # =====================================================================
                     with tab_hl:
+                        # S&P 500 bear markets, shaded on every time chart on this tab (November 29, 2026): falls of
+                        # 20% or more in the page's own S&P 500 line, which reaches back before the run, so a bear
+                        # market already under way at the start keeps its true peak.
+                        _hl_bears = (hl_bears(daily_prices[BENCHMARK_TICKER])
+                                     if BENCHMARK_TICKER in daily_prices.columns else [])
+                        _hl_lo = pd.Timestamp(year=_p0.year, month=_p0.month, day=1)
+                        _hl_bears_in = [b for b in _hl_bears if b[0] < _p1 and b[1] > _hl_lo]
                         ae_md(ae_head("Strategy Health", "Is the edge holding up?",
                                       "Rolling diagnostics show whether performance is holding up or fading. Windows are 36 months "
-                                      "unless a chart says otherwise. Hover any chart for its values.",
-                                      [("hl-sortino", "Sortino"), ("hl-calmar", "Calmar"), ("hl-cagr", "Return"),
-                                       ("hl-hit", "Hit rate"), ("hl-uw", "Time underwater"), ("hl-excess", "Excess return")]))
+                                      "unless a chart says otherwise. Hover any chart for its values."
+                                      + (" Gray bands mark S&P 500 bear markets: falls of 20% or more, from the peak to the low."
+                                         if _hl_bears_in else ""),
+                                      ([("hl-diff", "Against default")]
+                                       if _ds_run and len(strat_returns.dropna().index.intersection(
+                                           _ds_run["r"].dropna().index)) >= 2 else [])
+                                      + [("hl-sortino", "Sortino"), ("hl-calmar", "Calmar"), ("hl-cagr", "Return"),
+                                         ("hl-hit", "Hit rate"), ("hl-uw", "Time underwater"), ("hl-excess", "Excess return")]))
                         _spy_n = "S&P 500" + lev_tag
 
                         def _last(s):
@@ -10068,53 +10438,223 @@ if run_button:
                         def _r2(v):
                             return ae_neg(f"{v:.2f}") if np.isfinite(v) else "N/A"
 
+                        def _hl_card(_key, _anchor, _title, _how_html, _chips, _fig=None, _html=""):
+                            with st.container(border=True, key=f"aecard_{_key}"):
+                                ae_md(f'<div class="ae-chart-h" id="{_anchor}"><div class="ae-chart-t">{ae_esc(_title)}</div>'
+                                      f'<div class="ae-small">{_how_html}</div><div class="ae-row">{_chips}</div></div>')
+                                if _fig is not None:
+                                    ae_plot(_fig, _title, f"ae_{_key}")
+                                if _html:
+                                    ae_md(_html)
+
+                        # ---- the default run beside this run (November 29, 2026) ----
+                        # Its rolling figures, dashed on the six charts below, from the default run the comparison
+                        # already has (ds_chart_run); nothing more is run. The default run is never levered, so its
+                        # excess return is over the plain S&P 500.
+                        _hd = None
+                        if _ds_run:
+                            _hd_r = _ds_run["r"]
+                            _hd_deq = _ds_run.get("deq")
+                            _hd_deq = _hd_deq if _hd_deq is not None and len(_hd_deq) > 1 else None
+                            _hd_rf = _ds_run.get("rf")
+                            _hd = {"rs36": compute_rolling_sortino(_hd_r, 36, _hd_rf),
+                                   "rc60": compute_rolling_calmar(_hd_r, _hd_deq, 60),
+                                   "rg": compute_rolling_cagr(_hd_r, 36),
+                                   "hr": compute_rolling_hit_rate(_hd_r, 36),
+                                   "uw": compute_underwater(_hd_r)[1]}
+                            _hd_b = (monthly_prices[BENCHMARK_TICKER].pct_change().reindex(_hd_r.index)
+                                     if BENCHMARK_TICKER in monthly_prices.columns else None)
+                            _hd["ex"] = ((_hd["rg"] - compute_rolling_cagr(_hd_b, 36)).dropna()
+                                         if _hd_b is not None else pd.Series(dtype=float))
+                        _hdn = _hd is not None
+
+                        # ---- where the difference comes from (November 29, 2026) ----
+                        # Only when the default run is drawn. Everything is on the months both runs have.
+                        if _hdn:
+                            _ha = strat_returns.dropna().astype(float)
+                            _hb = _hd_r.dropna().astype(float)
+                            _hix = _ha.index.intersection(_hb.index)
+                            _ha, _hb = _ha.loc[_hix], _hb.loc[_hix]
+                            _h_deq_a = daily_equity if len(daily_equity) > 1 else None
+                        if _hdn and len(_hix) >= 2:
+                            ae_md(ae_h3("Where the difference comes from",
+                                        ae_esc("When this run beats or trails the default settings"
+                                               + (f", over the months both have ({_hix[0]:%B %Y} to {_hix[-1]:%B %Y})"
+                                                  if _ds_run["note"] else "")
+                                               + ". Green means this run is ahead, red that it is behind."
+                                               + (" This run is levered; the default settings never are." if lev_tag else "")),
+                                        anchor="hl-diff"))
+
+                            # 1. Growth against the default settings
+                            _rel = hl_rel_growth(_ha, _hb)
+                            _rel_now = float(_rel.iloc[-1])
+                            _hl_card("hl_rel", "hl-rel", "Growth against the default settings",
+                                     ae_esc("This run's growth divided by the default settings' over the same months. Above "
+                                            "the dotted line at 1 this run is ahead, and where the line climbs it is pulling "
+                                            "ahead. Hover for what each run held that month; a fund only one of them held "
+                                            "is in bold."
+                                            + (" With trades during the month, that is what each run opened the month with."
+                                               if "hold_month" in trade_df.columns and trade_df["hold_month"].duplicated().any()
+                                               else "")),
+                                     ae_now(f"Now {_rel_now:.2f}")
+                                     + ae_tag(f"{abs(_rel_now - 1.0) * 100:.1f}% {'ahead' if _rel_now >= 1.0 else 'behind'}")
+                                     + ae_tag(f"Ahead in {(_rel.iloc[1:] > 1.0).mean():.0%} of months"),
+                                     hl_fig_rel(_rel, ds_held(trade_df), _ds_run.get("held") or {}, _hl_bears_in))
+
+                            # 2. Year by year
+                            _yt = hl_years(_ha, _hb, _h_deq_a, _hd_deq)
+                            _y_lost = _yt[_yt["b"] < 0]
+                            _y_part = [f"{_row.year} covers {_row.first:%B} to {_row.last:%B}"
+                                       for _row in _yt.itertuples() if _row.months < 12]
+                            _hl_card("hl_years", "hl-years", "Year by year",
+                                     ae_esc("Each bar is this run's calendar-year return minus the default settings'. "
+                                            "Green when this run did better, red when it did worse."
+                                            + (" Hatched bars are years the default settings lost money." if len(_y_lost) else "")
+                                            + (" Faint, narrower bars are part years: " + "; ".join(_y_part) + "."
+                                               if _y_part else "")
+                                            + (" The Worst drawdown gap button shows the gap in each year's worst fall "
+                                               "instead, counted from the year's start: green when this run fell less."
+                                               if _yt["dd_gap"].notna().any() else "")),
+                                     ae_now(f"Higher return in {int((_yt['gap'] > HL_LEVEL).sum())} of {len(_yt)} years")
+                                     + (ae_tag(f"Higher in {int((_y_lost['gap'] > HL_LEVEL).sum())} of the default's "
+                                               f"{len(_y_lost)} down years") if len(_y_lost) else "")
+                                     + (ae_tag(f"Smaller worst fall in {int((_yt['dd_gap'] > HL_LEVEL).sum())} of {len(_yt)} years")
+                                        if _yt["dd_gap"].notna().any() else ""),
+                                     hl_fig_years(_yt, _hl_bears_in))
+
+                            # 3. Five-year blocks
+                            _blk = hl_block_rows(_ha, _hb, _h_deq_a, _hd_deq, rf_monthly, _hd_rf)
+                            _blk_html, _blk_n = hl_scorecard(_blk)
+                            _blk_0 = _blk[0]["months"] if _blk else HL_BLOCK
+                            _hl_card("hl_blocks", "hl-blocks", "Five-year blocks",
+                                     ae_esc((f"The {len(_hix)} months both runs have are too few for two blocks, so they "
+                                             f"make one" if len(_blk) == 1 else
+                                             "Each block is five years, counted back from the last month so the latest five "
+                                             "years is whole"
+                                             + (f"; the oldest block also takes in the {_blk_0 - HL_BLOCK} months left over "
+                                                f"at the start" if _blk_0 > HL_BLOCK else
+                                                f"; the oldest block is the {_blk_0} months left over at the start"
+                                                if _blk_0 < HL_BLOCK else ""))
+                                            + ". In each cell this run comes first, then the default settings. Sortino and "
+                                              "return a year are worked out as in the Performance Summary; the worst daily "
+                                              "drawdown counts the falls inside each block."),
+                                     ae_now(f"Better Sortino in {_blk_n['s']} of {_blk_n['n']} "
+                                            f"block{'' if _blk_n['n'] == 1 else 's'}")
+                                     + ae_tag(f"Higher return in {_blk_n['c']}")
+                                     + ae_tag(f"Smaller worst drawdown in {_blk_n['d']}"),
+                                     None, _blk_html)
+
+                            # 4. Rolling Sortino gap
+                            _sg36 = (compute_rolling_sortino(_ha, 36, rf_monthly)
+                                     - compute_rolling_sortino(_hb, 36, _hd_rf)).dropna()
+                            _sg24 = (compute_rolling_sortino(_ha, 24, rf_monthly)
+                                     - compute_rolling_sortino(_hb, 24, _hd_rf)).dropna()
+                            _sg_big = max([float(s.abs().max()) for s in (_sg36, _sg24) if len(s)] or [0.0]) > HL_SGAP_AXIS
+                            _sg_main = _sg36 if len(_sg36) else _sg24      # under 36 months in common: the 24-month line
+                            if len(_sg_main):
+                                _hl_card("hl_sgap", "hl-sgap", "Rolling Sortino gap",
+                                         ae_esc(("This run's 36-month Sortino ratio minus the default settings'. Green when "
+                                                 "this run is ahead, red when it is behind. The faint line is 24 months."
+                                                 if len(_sg36) else
+                                                 "This run's 24-month Sortino ratio minus the default settings'. Green when "
+                                                 "this run is ahead, red when it is behind. The 36-month gap needs three years "
+                                                 "both runs have.")
+                                                + (f" A window with almost no losing months gives a very large Sortino, so the "
+                                                   f"axis stops at {HL_SGAP_AXIS:.0f} either way; hover shows the full value."
+                                                   if _sg_big else "")),
+                                         ae_now(ae_neg(f"Now {_last(_sg_main):+.2f}"))
+                                         + ae_tag(f"Ahead in {(_sg_main > 0).mean():.0%} of windows"),
+                                         hl_fig_gap([("36 months", ("Sortino gap, 36 mo", _sg36), ("Sortino gap, 24 mo", _sg24))
+                                                     if len(_sg36) else ("24 months", ("Sortino gap, 24 mo", _sg24), None)],
+                                                    "+.2f", "+.1f", _hl_bears_in,
+                                                    [-HL_SGAP_AXIS, HL_SGAP_AXIS] if _sg_big else None))
+
+                            # 5. Rolling return gap
+                            _rg12 = (compute_rolling_cagr(_ha, 12) - compute_rolling_cagr(_hb, 12)).dropna()
+                            _rg36g = (compute_rolling_cagr(_ha, 36) - compute_rolling_cagr(_hb, 36)).dropna()
+                            if len(_rg12):
+                                _hl_card("hl_rgap", "hl-rgap", "Rolling return gap",
+                                         ae_esc("This run's 12-month return minus the default settings'. Green when this run "
+                                                "is ahead, red when it is behind."
+                                                + (" The 36 months button shows the gap in the yearly rate over three years."
+                                                   if len(_rg36g) else "")),
+                                         ae_now(ae_neg(f"Now {_last(_rg12) * 100:+.1f} pts"))
+                                         + ae_tag(f"Ahead in {(_rg12 > 0).mean():.0%} of 12-month windows"),
+                                         hl_fig_gap([("12 months", ("Return gap, 12 mo", _rg12), None)]
+                                                    + ([("36 months", ("Return gap, 36 mo (yearly rate)", _rg36g), None)]
+                                                       if len(_rg36g) else []),
+                                                    "+.1%", "+.0%", _hl_bears_in))
+
+                        def _dsl(_name, _k):
+                            """The default run's dashed line for one of the six charts, or nothing."""
+                            return [(_name, _hd[_k], BRAND_PURPLE_FADE, 2.2, AE_DS_DASH)] if _hdn else []
+
                         _cards = [
                             ("hl_sortino", "hl-sortino", "Rolling Sortino ratio",
                              "Above the dotted line at 1, the return has paid well for the losing months.",
-                             ae_now(f"Now {_r2(_last(_rs36))}") + ae_tag(f"{_spy_n} {_r2(_last(_rb36))}"),
+                             ae_now(f"Now {_r2(_last(_rs36))}") + ae_tag(f"{_spy_n} {_r2(_last(_rb36))}")
+                             + (ae_tag(f"{DS_COLUMN} {_r2(_last(_hd['rs36']))}") if _hdn else ""),
                              ae_fig_lines([("Strategy, 36 mo", _rs36, BRAND_PURPLE, 2.2, None),
-                                           ("Strategy, 24 mo", _rs24, BRAND_PURPLE_FADE, 1.1, None),
-                                           (f"{_spy_n}, 36 mo", _rb36, BRAND_INDIGO, 1.7, "dash")], yfmt=".2f", ref=1.0, tickfmt="~g")),
+                                           ("Strategy, 24 mo", _rs24, BRAND_PURPLE_FADE, 1.1, None)]
+                                          + _dsl(f"{DS_COLUMN}, 36 mo", "rs36")
+                                          + [(f"{_spy_n}, 36 mo", _rb36, BRAND_INDIGO, 1.7, "dash")],
+                                          height=HL_HEIGHT, yfmt=".2f", ref=1.0, tickfmt="~g")),
                             ("hl_calmar", "hl-calmar", "Rolling Calmar ratio",
                              "Return over the worst daily drawdown in the window; 60 months sees a real drawdown more often. "
                              "The axis stops at 5; hover shows the full value.",
-                             ae_now(f"Now {_r2(_last(_rc60))}") + ae_tag(f"{_spy_n} {_r2(_last(_rcb60))}"),
+                             ae_now(f"Now {_r2(_last(_rc60))}") + ae_tag(f"{_spy_n} {_r2(_last(_rcb60))}")
+                             + (ae_tag(f"{DS_COLUMN} {_r2(_last(_hd['rc60']))}") if _hdn else ""),
                              ae_fig_lines([("Strategy, 60 mo", _rc60, BRAND_PURPLE, 2.2, None),
-                                           ("Strategy, 36 mo", _rc36, BRAND_PURPLE_FADE, 1.1, None),
-                                           (f"{_spy_n}, 60 mo", _rcb60, BRAND_INDIGO, 1.7, "dash")], yfmt=".2f", ref=1.0, yrange=[0, 5],
-                                          tickfmt="~g")),
+                                           ("Strategy, 36 mo", _rc36, BRAND_PURPLE_FADE, 1.1, None)]
+                                          + _dsl(f"{DS_COLUMN}, 60 mo", "rc60")
+                                          + [(f"{_spy_n}, 60 mo", _rcb60, BRAND_INDIGO, 1.7, "dash")],
+                                          height=HL_HEIGHT, yfmt=".2f", ref=1.0, yrange=[0, 5], tickfmt="~g")),
                             ("hl_cagr", "hl-cagr", "Rolling 36-month return",
                              "The annual growth rate over each trailing three years.",
-                             ae_now(f"Now {_ae_pct(_last(_rg_s))}") + ae_tag(f"{_spy_n} {_ae_pct(_last(_rg_b))}"),
-                             ae_fig_lines([("Strategy", _rg_s, BRAND_PURPLE, 2.2, None),
-                                           (_spy_n, _rg_b, BRAND_INDIGO, 1.7, "dash")], yfmt=".0%")),
+                             ae_now(f"Now {_ae_pct(_last(_rg_s))}") + ae_tag(f"{_spy_n} {_ae_pct(_last(_rg_b))}")
+                             + (ae_tag(f"{DS_COLUMN} {_ae_pct(_last(_hd['rg']))}") if _hdn else ""),
+                             ae_fig_lines([("Strategy", _rg_s, BRAND_PURPLE, 2.2, None)]
+                                          + _dsl(DS_COLUMN, "rg")
+                                          + [(_spy_n, _rg_b, BRAND_INDIGO, 1.7, "dash")], height=HL_HEIGHT, yfmt=".0%")),
                             ("hl_hit", "hl-hit", "Rolling hit rate",
                              "The share of positive months in each trailing three years. The dotted line is 50%.",
-                             ae_now(f"Now {_last(_hr_s):.0%}") + ae_tag(f"{_spy_n} {_last(_hr_b):.0%}"),
-                             ae_fig_lines([("Strategy", _hr_s, BRAND_PURPLE, 2.2, None),
-                                           (_spy_n, _hr_b, BRAND_INDIGO, 1.7, "dash")], yfmt=".0%", ref=0.5, yrange=[0.3, 1.0])),
+                             ae_now(f"Now {_last(_hr_s):.0%}") + ae_tag(f"{_spy_n} {_last(_hr_b):.0%}")
+                             + (ae_tag(f"{DS_COLUMN} {_last(_hd['hr']):.0%}") if _hdn and np.isfinite(_last(_hd["hr"])) else ""),
+                             ae_fig_lines([("Strategy", _hr_s, BRAND_PURPLE, 2.2, None)]
+                                          + _dsl(DS_COLUMN, "hr")
+                                          + [(_spy_n, _hr_b, BRAND_INDIGO, 1.7, "dash")],
+                                          height=HL_HEIGHT, yfmt=".0%", ref=0.5, yrange=[0.3, 1.0])),
                             ("hl_uw", "hl-uw", "Time underwater",
                              "Months since the last month-end high. The depth of each drawdown is on Returns and Drawdowns.",
-                             ae_now(f"Longest {int(_uw_s.max())} months") + ae_tag(f"{_spy_n} longest {int(_uw_b.max())} months"),
-                             ae_fig_underwater(_uw_s, _uw_b, lev_tag)),
+                             ae_now(f"Longest {int(_uw_s.max())} months") + ae_tag(f"{_spy_n} longest {int(_uw_b.max())} months")
+                             + (ae_tag(f"{DS_COLUMN} longest {int(_hd['uw'].max())} months") if _hdn else ""),
+                             ae_fig_underwater(_uw_s, _uw_b, lev_tag, uw_ds=_hd["uw"] if _hdn else None, height=HL_HEIGHT)),
                             ("hl_excess", "hl-excess", "Rolling 36-month excess return",
                              f"The strategy's 36-month return minus the {_spy_n}'s. Green when ahead.",
-                             ae_now(ae_neg(f"Now {_last(_ex) * 100:+.1f} pts")) + ae_tag(f"Ahead in {(_ex > 0).mean():.0%} of windows")
-                             if len(_ex) else "",
-                             ae_fig_lines([("Strategy minus " + _spy_n, _ex, AE_INK, 1.3, None)], yfmt=".0%",
+                             (ae_now(ae_neg(f"Now {_last(_ex) * 100:+.1f} pts")) + ae_tag(f"Ahead in {(_ex > 0).mean():.0%} of windows")
+                              if len(_ex) else "")
+                             + (ae_tag(ae_neg(f"{DS_COLUMN} {_last(_hd['ex']) * 100:+.1f} pts"))
+                                if _hdn and len(_hd["ex"]) else ""),
+                             ae_fig_lines([("Strategy minus " + _spy_n, _ex, AE_INK, 1.3, None)]
+                                          + _dsl(f"{DS_COLUMN} minus S&P 500", "ex"), height=HL_HEIGHT, yfmt=".0%",
                                           fills=[(_ex.clip(lower=0), "rgba(31,138,76,0.22)"), (_ex.clip(upper=0), "rgba(184,67,47,0.22)")])),
                         ]
-                        for _i in range(0, len(_cards), 2):
-                            _cols = st.columns(2, gap="medium")
-                            for _col, (_key, _anchor, _title, _how, _chips, _fig) in zip(_cols, _cards[_i:_i + 2]):
-                                with _col:
-                                    with st.container(border=True, key=f"aecard_{_key}"):
-                                        ae_md(f'<div class="ae-chart-h" id="{_anchor}"><div class="ae-chart-t">{ae_esc(_title)}</div>'
-                                              f'<div class="ae-small">{ae_esc(_how)}</div><div class="ae-row">{_chips}</div></div>')
-                                        ae_plot(_fig, _title, f"ae_{_key}")
+                        # One chart per row, 420 px tall (Tyler, November 29, 2026; they were two per row at 300 px).
+                        if _hdn:
+                            ae_md(ae_h3("Rolling health charts",
+                                        "This run's rolling figures, with the default settings as a light purple dashed "
+                                        "line." + _ds_note))
+                        for _key, _anchor, _title, _how, _chips, _fig in _cards:
+                            hl_bear_bands(_fig, _hl_bears_in)
+                            _hl_card(_key, _anchor, _title,
+                                     ae_esc(_how + (" The dashed default settings line is over the plain S&P 500, since the "
+                                                    "default settings are never levered."
+                                                    if _hdn and lev_tag and _key == "hl_excess" else "")),
+                                     _chips, _fig)
                         # Leverage timeline (only shown when dynamic leverage is on)
                         _lev_fig, _lev_title = ae_fig_leverage(trade_df, leverage_params_ui)
                         if _lev_fig is not None:
+                            hl_bear_bands(_lev_fig, _hl_bears_in)
                             ae_md(ae_h3(_lev_title, "The leverage multiplier held each month."))
                             ae_plot(_lev_fig, "Dynamic Leverage", "ae_leverage")
 
