@@ -9686,8 +9686,11 @@ if run_button:
         # them all downloads what it always did). The download is tried with everything, then without
         # Basket B's funds, then without the default run's, then with the run's tickers alone, as
         # before; whichever is left out says so on its card, and the run goes on.
+        # With a run pinned (November 30, 2026) they are not downloaded: the pinned run is compared as it was
+        # saved, and a run on the default settings, saved as the default run even with a pin, has them all.
         _ds_error = None
-        _ds_extra = tuple(sorted(set(ds_default_tickers()) - set(tickers_tuple))) if ds_on else ()
+        _ds_extra = (tuple(sorted(set(ds_default_tickers()) - set(tickers_tuple)))
+                     if ds_on and ds_pin_entry is None else ())
         _dl_sets = []
         for _dl_b, _dl_d in ((_b_extra, _ds_extra), ((), _ds_extra), (_b_extra, ()), ((), ())):
             _dl_set = tuple(sorted(set(tickers_tuple) | set(_dl_b) | set(_dl_d)))
