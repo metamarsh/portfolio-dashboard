@@ -4849,10 +4849,26 @@ def cmp_load(ticker, daily_prices, start_date_str):
     return s, None
 
 
-def ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag=""):
+# ---- The default run on the charts (November 29, 2026) ----
+# With "Compare with the default settings" ticked and a changed setting, the Growth of $10,000, Drawdowns,
+# Drawdowns in context and Annual returns charts add the default run (ds_chart_run): the run the Performance
+# Summary's Default settings column shows, in that column's swatch color, BRAND_PURPLE_FADE, a lighter shade of
+# the strategy's indigo, dashed (AE_DS_DASH) on the two line charts. Its figures and its worst-point label use
+# AE_DS_TEXT, a darker shade that reads on white. Nothing is run for the charts: they draw the default run the
+# comparison already made or read. With no default run to draw, every chart is what it was. Build and checks:
+# C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Default Run on Charts 2026-11-29\
+AE_DS_DASH = "6px,3px"
+AE_DS_TEXT = "#5E5691"
+
+
+def ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag="", ds=None):
     """(name, monthly returns, color, width, dash) for the strategy and its benchmarks, in legend order.
-    The extra comparison ticker, when one was typed, comes last."""
+    The default run, when there is one to draw (ds, from ds_chart_run), comes second, beside the strategy as
+    in the Performance Summary; it is never levered, so it carries no "(lev)". The extra comparison ticker,
+    when one was typed, comes last."""
     out = [("Strategy", strat_returns, BRAND_PURPLE, 2.6, None)]
+    if ds is not None:
+        out.append((DS_COLUMN, ds["r"], BRAND_PURPLE_FADE, 2.2, AE_DS_DASH))
     for e in sorted((e for e in balanced_data if not e.get("custom")), key=lambda e: 0 if e["label"] == "80/20" else 1):
         r = e["returns"].dropna() if e.get("returns") is not None else None
         if r is not None and len(r):
@@ -4866,15 +4882,16 @@ def ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag=""):
     return out
 
 
-def ae_fig_growth(strat_returns, bench_returns, balanced_data, lev_tag=""):
+def ae_fig_growth(strat_returns, bench_returns, balanced_data, lev_tag="", ds=None):
     """Growth of $10,000 on a log scale, with Plotly buttons for the last 20, 10 and 5 years and for each
     decade of the run (November 26, 2026). The decades are a second row of buttons under the first; on a
     phone all the periods are one drop-down menu, and the legend is two columns with rounded ending values. A decade button shows that decade alone, January of its first year
     to December of its last ("1970s": the end of 1969 to the end of 1979), with every line starting again at
     $10,000. The current decade runs to the run's latest month, so it moves forward with the data. A decade
     the run only partly covers starts at the run's first month; one with under 12 months is left out, unless
-    it is the current decade. Each period is (label, cut, end): the months after cut and before end."""
-    sets = ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag)
+    it is the current decade. Each period is (label, cut, end): the months after cut and before end. The
+    default run, when given (ds; November 29, 2026), is a dashed line beside the strategy's."""
+    sets = ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag, ds=ds)
     idx = strat_returns.index
     periods = [("Since " + idx[0].strftime("%b %Y"), None, None)]
     for yrs in (20, 10, 5):
@@ -4998,6 +5015,8 @@ AE_DD_LOOK = {
     "80/20": ("#4361EE", "7px,4px", 2.0, "#3451D1"),
     "60/40": ("#4CC9F0", "3px,4px", 2.6, "#0B7AA3"),
     "S&P 500": ("#6B7280", "11px,4px,3px,4px", 2.0, "#4B5563"),
+    # The default run (November 29, 2026): the Default settings column's color, dashed.
+    "Default settings": (BRAND_PURPLE_FADE, AE_DS_DASH, 2.2, AE_DS_TEXT),
 }
 # The strategy's fill is lightest at 0% and darkest at its deepest point (gradient stop 0 is the lowest value).
 AE_DD_FILL = [[0.0, "rgba(75,63,143,0.26)"], [1.0, "rgba(75,63,143,0.04)"]]
@@ -5028,14 +5047,18 @@ def ae_dd_worst_labels(worst, x_lo, x_hi, plot_h=250.0, gap_px=34.0):
     return worst
 
 
-def ae_fig_drawdowns(strat_returns, bench_returns, balanced_data, daily_equity, spy_daily_equity, lev_tag=""):
+def ae_fig_drawdowns(strat_returns, bench_returns, balanced_data, daily_equity, spy_daily_equity, lev_tag="",
+                     ds=None):
     """Drawdowns from the last high, daily (default) or month-end, switched by Plotly buttons. The strategy is a
     solid purple line over a fill that deepens with depth, the benchmarks are dashed, and each portfolio's
-    worst point is a ringed dot with its depth and date."""
-    sets = ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag)
+    worst point is a ringed dot with its depth and date. The default run, when given (ds; November 29, 2026),
+    is a dashed line in the Default settings column's color, with its own worst point, in both views."""
+    sets = ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag, ds=ds)
     daily = {}
     if daily_equity is not None and len(daily_equity):
         daily["Strategy"] = daily_equity
+        if ds is not None and ds.get("deq") is not None and len(ds["deq"]):
+            daily[DS_COLUMN] = ds["deq"]
         for e in balanced_data:
             de = e.get("daily_equity")
             if de is not None and len(de):
@@ -5123,6 +5146,9 @@ DDC_MIN = 0.10            # drawdowns this deep or deeper get a bar
 DDC_MAX_ROWS = 16         # at most this many bars, the deepest
 DDC_BAND_TO = 20.0        # the shading is drawn to at least this depth, in percent (Tyler, November 21, 2026)
 DDC_ROW = 44              # px per bar row
+DDC_ROW_PAIR = 60         # px per row when a row pairs this run with the default run (November 29, 2026)
+DDC_PAIR_W = 0.36         # each paired bar's thickness, as a share of its row
+DDC_PAIR_GAP = 0.06       # the space between a row's two bars, as a share of the row
 DDC_LEFT = 232            # px for the row labels
 DDC_BACKTEST = "#B3ACD8"  # this backtest's drawdowns: a light tint of the strategy's indigo
 DDC_BAND = "#F1EFF8"
@@ -5153,6 +5179,49 @@ def ddc_episodes(e):
     if inep:
         out.append((peak, trough, None, float(depth)))
     return out
+
+
+def ddc_low(e, lo, hi):
+    """The deepest fall of value series e below its running high on the days lo to hi, as (peak, low,
+    recovered or None, depth), counted the way ddc_episodes counts a drawdown: the peak is the last close at
+    the high before the low, and it is recovered on the first close back at or above that high. None when e
+    has no close in the span; depth 0 (peak and low the span's first close) when e never sat below its high.
+    November 29, 2026."""
+    dd = e / e.cummax() - 1
+    w = dd[(dd.index >= lo) & (dd.index <= hi)]
+    if w.empty:
+        return None
+    if not w.min() < 0:
+        return w.index[0], w.index[0], w.index[0], 0.0
+    t = w.idxmin()
+    high = dd[(dd.index <= t) & (dd >= 0)]
+    back = dd[(dd.index > t) & (dd >= 0)]
+    return ((high.index[-1] if len(high) else dd.index[0]), t, (back.index[0] if len(back) else None),
+            float(w.min()))
+
+
+def ddc_pairs(e, e_b, end):
+    """This run's drawdowns beside the default run's (November 29, 2026), as rows of (this run's deepest fall,
+    the default run's deepest fall or None) over one span of dates each, ddc_low's tuples, deepest row first.
+    A span is a drawdown of DDC_MIN or more in either run, from its peak to its recovery (or to end); spans that
+    overlap are joined, so one fall is never split across two rows. e, e_b: the two runs' daily values on the
+    same exchange days."""
+    spans = []
+    for series in (e, e_b):
+        for p, _t, r, d in ddc_episodes(series):
+            if d <= -DDC_MIN:
+                spans.append([p, r if r is not None else end])
+    spans.sort()
+    joined = []
+    for lo, hi in spans:
+        if joined and lo < joined[-1][1]:
+            joined[-1][1] = max(joined[-1][1], hi)
+        else:
+            joined.append([lo, hi])
+    rows = [(ddc_low(e, lo, hi), ddc_low(e_b, lo, hi)) for lo, hi in joined]
+    rows = [(a, b) for a, b in rows if a is not None]
+    rows.sort(key=lambda ab: min(ab[0][3], ab[1][3] if ab[1] is not None else 0.0))
+    return rows
 
 
 def ddc_day(d):
@@ -5256,9 +5325,12 @@ def ddc_live():
 
 
 def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, period_start, lev_tag="",
-                            band=None, band_note="", live=None):
+                            band=None, band_note="", live=None, ds=None):
     """Drawdowns in context for the run just made: every drawdown of 10% or more (the DDC_MAX_ROWS deepest) with
     the live account's decline when known, over each portfolio's worst on one scale, and the fixed study's band.
+    With the default run given (ds, from ds_chart_run; November 29, 2026), each row pairs this run's bar with the
+    default settings' deepest fall over the same dates (ddc_pairs), a fall of 10% or more in the default
+    settings alone gets a row of its own, and the lower part adds the default settings' worst drawdown.
     Returns (figure, the heading's sub-line as HTML)."""
     from plotly.subplots import make_subplots
 
@@ -5284,6 +5356,33 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     top = [dict(mag=-d * 100.0, color=DDC_BACKTEST, text=ae_neg(f"{d:.1%}"),
                 label=ddc_row_label(ddc_years(p, t), rec_text(p, r)), hover=hover(ddc_years(p, t), p, t, r, d, "backtest"))
            for p, t, r, d in big[:DDC_MAX_ROWS]]
+    # The default run (November 29, 2026): its daily values on the same exchange days, through this run's last
+    # day. Its rows replace the ones above: each pairs the two runs over one span of dates (ddc_pairs).
+    ds_e = None
+    if ds is not None and ds.get("deq") is not None and len(ds["deq"]):
+        ds_e = on_cal(ds["deq"])
+        ds_e = ds_e[ds_e.index <= end]
+        if len(ds_e) < 2:
+            ds_e = None
+    eps_b = ddc_episodes(ds_e) if ds_e is not None else []
+    pairs = ddc_pairs(e, ds_e, end) if ds_e is not None else []
+    if ds_e is not None:
+        top = []
+        for (pa, ta, ra, da), low_b in pairs[:DDC_MAX_ROWS]:
+            if da <= -DDC_MIN or low_b is None:
+                label = ddc_row_label(ddc_years(pa, ta), rec_text(pa, ra))
+            else:
+                label = ddc_row_label(ddc_years(low_b[0], low_b[1]), "default settings only")
+            row = dict(mag=-da * 100.0, color=DDC_BACKTEST, label=label,
+                       text=ae_neg(f"{da:.1%}") if da < -0.0005 else "0%",
+                       hover=(hover(f"This backtest, {ddc_years(pa, ta)}", pa, ta, ra, da, "backtest") if da < -0.0005
+                              else "<b>This backtest</b><br>Not below its high over these dates"))
+            if low_b is not None:
+                pb, tb, rb, db = low_b
+                row.update(ds_mag=-db * 100.0, ds_text=ae_neg(f"{db:.1%}") if db < -0.0005 else "0%",
+                           ds_hover=(hover(f"{DS_COLUMN}, {ddc_years(pb, tb)}", pb, tb, rb, db, "backtest")
+                                     if db < -0.0005 else f"<b>{DS_COLUMN}</b><br>Not below its high over these dates"))
+            top.append(row)
     if live is not None:
         depth, peak, last = live
         mag = max(0.0, -depth)
@@ -5294,14 +5393,19 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
                                f"Close {ddc_day(last)}<br>Depth {ae_neg(f'-{mag:.2f}%')}")))
     if not top:
         top.append(dict(mag=0.0, color=DDC_BACKTEST, text="", label=ddc_row_label("None", "no drawdown of 10% or more"),
-                        hover="No drawdown of 10% or more"))
-    top.sort(key=lambda r: r["mag"])
+                        hover="No drawdown of 10% or more" + (" in either run" if ds_e is not None else "")))
+    top.sort(key=lambda r: max(r["mag"], r.get("ds_mag", 0.0)))
 
     bottom = []
     if eps:
         p, t, r, d = min(eps, key=lambda x: x[3])
         nm = "Asymmetric Edge (backtest)" + lev_tag
         bottom.append(dict(mag=-d * 100.0, color=DDC_BACKTEST, text=ae_neg(f"{d:.1%}"),
+                           label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_text(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
+    if eps_b:
+        p, t, r, d = min(eps_b, key=lambda x: x[3])
+        nm = f"{DS_COLUMN} (backtest)"
+        bottom.append(dict(mag=-d * 100.0, color=BRAND_PURPLE_FADE, text=ae_neg(f"{d:.1%}"),
                            label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_text(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
     for key, ticker in DDC_BENCH:
         series = spy_daily_equity if ticker == "SPY" else next(
@@ -5328,23 +5432,47 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     if mob:
         M_T, GAP, M_R = 76, 94, 52
     plot_h = (n1 + n2) * DDC_ROW + GAP
+    row_heights = [n1, n2]
+    if ds_e is not None:
+        # Paired rows are taller, so each of a row's two bars keeps room for its figure.
+        plot_h = n1 * DDC_ROW_PAIR + n2 * DDC_ROW + GAP
+        row_heights = [n1 * DDC_ROW_PAIR, n2 * DDC_ROW]
     height = M_T + plot_h + M_B
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[n1, n2], vertical_spacing=GAP / plot_h)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=row_heights, vertical_spacing=GAP / plot_h)
     for row, rows in ((1, top), (2, bottom)):
         ys = [f"r{row}_{i}" for i in range(len(rows))]
+        paired = row == 1 and any("ds_mag" in r for r in rows)
+        geo = dict(width=0.58)
+        if paired:
+            # This run's bar sits above the row's center line and the default settings' below it. A row with
+            # one bar (the live account, or dates before the default settings begin) keeps it centered.
+            geo = dict(width=[DDC_PAIR_W if "ds_mag" in r else 0.58 for r in rows],
+                       offset=[-(DDC_PAIR_W + DDC_PAIR_GAP / 2) if "ds_mag" in r else -0.29 for r in rows])
         fig.add_trace(go.Bar(
-            x=[r["mag"] for r in rows], y=ys, orientation="h", width=0.58,
+            x=[r["mag"] for r in rows], y=ys, orientation="h", **geo,
             marker=dict(color=[r["color"] for r in rows], cornerradius=6),
             text=[r["text"] for r in rows], textposition="outside", cliponaxis=False,
             textfont=dict(size=13 if mob else 14, color=[BRAND_PURPLE if r.get("now") else AE_INK for r in rows]),
             hovertext=[r["hover"] for r in rows], hovertemplate="%{hovertext}<extra></extra>", showlegend=False,
         ), row=row, col=1)
+        if paired:
+            pr = [i for i, r in enumerate(rows) if "ds_mag" in r]
+            fig.add_trace(go.Bar(
+                x=[rows[i]["ds_mag"] for i in pr], y=[ys[i] for i in pr], orientation="h",
+                width=DDC_PAIR_W, offset=DDC_PAIR_GAP / 2,
+                marker=dict(color=BRAND_PURPLE_FADE, cornerradius=6),
+                text=[rows[i]["ds_text"] for i in pr], textposition="outside", cliponaxis=False,
+                textfont=dict(size=12.5 if mob else 13, color=AE_DS_TEXT),
+                hovertext=[rows[i]["ds_hover"] for i in pr], hovertemplate="%{hovertext}<extra></extra>",
+                showlegend=False,
+            ), row=row, col=1)
         fig.update_yaxes(tickmode="array", tickvals=ys, ticktext=[r["label"] for r in rows], autorange="reversed",
                          showgrid=False, ticks="", ticklabelstandoff=8 if mob else 12,
                          tickfont=dict(size=13 if mob else 15, color=AE_INK),
                          fixedrange=True, row=row, col=1)
 
-    deepest = max([r["mag"] for r in top + bottom] + ([band["hi"]] if band else []))
+    deepest = max([r["mag"] for r in top + bottom] + [r["ds_mag"] for r in top if "ds_mag" in r]
+                  + ([band["hi"]] if band else []))
     step = 10 if deepest > 25 else 5
     xmax = int(np.ceil((deepest + 2.0) / step)) * step
     if band:
@@ -5371,6 +5499,10 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     title_top = (f"Every drawdown of 10% or more, {start:%b %Y} to {end:%b %Y}"
                  + (", and the live account now" if live is not None else ""))
     title_bottom = "Worst drawdown over the same period: the strategy and the market"
+    if ds_e is not None:
+        title_top = (f"Every drawdown of 10% or more in either run, {start:%b %Y} to {end:%b %Y}"
+                     + (", and the live account now" if live is not None else ""))
+        title_bottom = "Worst drawdown over the same period: both runs and the market"
     for y, text in ((fig.layout.yaxis.domain[1], title_top), (fig.layout.yaxis2.domain[1], title_bottom)):
         html_text = ae_esc(text)
         if mob:
@@ -5378,7 +5510,8 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         fig.add_annotation(x=0, y=y, xref="paper", yref="paper", xanchor="left", yanchor="bottom", xshift=-(left - 4),
                            yshift=14, showarrow=False, align="left", text=f"<b>{html_text}</b>",
                            font=dict(size=14 if mob else 15, color=AE_INK, family=AE_SANS))
-    keys = [("This backtest", DDC_BACKTEST)] + ([("Live account", BRAND_PURPLE)] if live is not None else [])
+    keys = ([("This backtest", DDC_BACKTEST)] + ([(DS_COLUMN, BRAND_PURPLE_FADE)] if ds_e is not None else [])
+            + ([("Live account", BRAND_PURPLE)] if live is not None else []))
     for name, color in keys:
         fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=name + " ",
                                  marker=dict(symbol="square", size=14, color=color, line=dict(color=color, width=1)),
@@ -5404,6 +5537,21 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
                         else "had not recovered by the end of the backtest."))
     else:
         parts.append(f"No drawdown of 10% or more from {start:%B %Y} to {end:%B %Y}.")
+    if ds_e is not None:
+        big_b = sorted([x for x in eps_b if x[3] <= -DDC_MIN], key=lambda x: x[3])
+        said = "The lower bar in each row is the default settings' deepest fall over the same dates."
+        if big_b:
+            pb, tb, _rb, db = big_b[0]
+            n_b = len(big_b)
+            said += (f" On the default settings: {n_b} drawdown{'s' if n_b != 1 else ''} of 10% or more, the "
+                     f"deepest {ae_neg(f'{db:.1%}')} in {ddc_years(pb, tb)}.")
+        else:
+            said += " On the default settings: no drawdown of 10% or more."
+        if len(pairs) > DDC_MAX_ROWS and len(big) <= DDC_MAX_ROWS:
+            said += f" The {DDC_MAX_ROWS} deepest rows are shown."
+        if ds.get("note"):
+            said += " " + ds["note"]
+        parts.append(said)
     if live is not None and big:
         mag = max(0.0, -live[0])
         deeper = sum(1 for x in big if -x[3] * 100.0 > mag)
@@ -5419,9 +5567,11 @@ def ae_yearly(r):
     return (1 + r).groupby(r.index.year).prod() - 1
 
 
-def ae_fig_annual(strat_returns, bench_returns, balanced_data, lev_tag=""):
-    """Calendar-year returns: the strategy, the 80/20, the S&P 500 (60/40 one legend click away)."""
-    sets = ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag)
+def ae_fig_annual(strat_returns, bench_returns, balanced_data, lev_tag="", ds=None):
+    """Calendar-year returns: the strategy, the 80/20, the S&P 500 (60/40 one legend click away). The default
+    run, when given (ds; November 29, 2026), is a bar beside the strategy's in the Default settings column's
+    color."""
+    sets = ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag, ds=ds)
     years = ae_yearly(strat_returns).index
     fig = go.Figure()
     for name, r, color, width, dash in sets:
@@ -7040,9 +7190,16 @@ def rc_show_panel(daily_prices, monthly_prices, params, results_df, daily_equity
 # stand-in that is missing, and a real default run replaces a saved entry
 # whose monthly returns differ.
 #
+# November 29, 2026 (6:22 p.m.): the Growth of $10,000, Drawdowns, Drawdowns
+# in context and Annual returns charts draw the default run too, beside the
+# strategy, in the Default settings column's color (ds_chart_run; see "The
+# default run on the charts" above ae_series_set). Nothing more is run for
+# them: they draw the default run this section already made or read.
+#
 # Build and checks:
 # C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Default Settings Compare 2026-11-20\
 # C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Default Run Fix 2026-11-29\
+# C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Default Run on Charts 2026-11-29\
 
 # The app's starting settings. The sidebar's widgets read these, so the
 # default run and a run made without touching the sidebar cannot drift apart.
@@ -7466,6 +7623,23 @@ def ds_compare(run_r, run_deq, run_metrics, run_held, entry, rf_run=None, rf_bas
     }
 
 
+def ds_chart_run(state):
+    """The default run as the charts draw it (November 29, 2026): {"r": its monthly returns, "deq": its daily
+    equity curve, "note": a sentence when its months are not this run's, else ""}, or None when there is
+    nothing to draw: the switch off, a run on the default settings itself, no comparison, or a run whose
+    monthly returns are the default run's to the last digit (its lines would sit exactly under the strategy's)."""
+    cmp = state.get("cmp") if state else None
+    base = state.get("base") if state else None
+    if not cmp or not base or cmp.get("identical"):
+        return None
+    entry = base.get("entry") or {}
+    r = entry.get("r")
+    if r is None or not len(r):
+        return None
+    note = "" if cmp.get("same") else f"The default settings' results run from {r.index[0]:%B %Y} to {r.index[-1]:%B %Y}."
+    return {"r": r, "deq": entry.get("deq"), "note": note}
+
+
 def ds_prepare(params, run_rules, plan, run_daily, strat_returns, strat_metrics, daily_equity, trade_df,
                rf_monthly, error=None):
     """Everything the Overview's comparison card needs for one finished run.
@@ -7731,7 +7905,9 @@ ds_on = st.sidebar.checkbox(
     help=(
         "After a run with a changed setting, the same period is also run on "
         "the default settings, and the Overview tab shows the two side by "
-        "side with the change in each figure. The default run takes a few "
+        "side with the change in each figure. The Growth, Drawdowns, "
+        "Drawdowns in context and Annual returns charts add the default run "
+        "in a lighter indigo. The default run takes a few "
         "seconds the first time for a period and is saved after that. With "
         "the Reality Check on, the two runs' nearby settings are compared "
         "too (about 27 more backtests the first time, saved after that)."
@@ -9294,6 +9470,14 @@ if run_button:
                     if cmp_error:
                         st.warning(f"The comparison ticker was left out: {cmp_error}. The backtest itself is not affected.")
                     _cmp_sub = (" " + ae_esc(cmp_note)) if cmp_note else ""
+                    # The default run on the charts (November 29, 2026): drawn when this run changed a setting
+                    # and the comparison has a default run (ds_chart_run), with a sentence in each heading.
+                    _ds_run = ds_chart_run(ds_state)
+                    _ds_note = (" " + ae_esc(_ds_run["note"])) if _ds_run and _ds_run["note"] else ""
+                    _ds_line = (" The Default settings line is the same period on the default settings." + _ds_note
+                                if _ds_run else "")
+                    _ds_bars = (" The Default settings bars are the same period on the default settings." + _ds_note
+                                if _ds_run else "")
 
                     tab_ov, tab_rc, tab_sig, tab_rd, tab_hl, tab_td = st.tabs(
                         ["Overview", "Reality Check", "Signals", "Returns and Drawdowns", "Strategy Health", "Trades and Data"])
@@ -9465,9 +9649,11 @@ if run_button:
                         ae_md(ae_h3(f"Growth of ${INITIAL_CAPITAL:,}",
                                     "Log scale, so equal heights are equal percentage gains. Hover for each month's values; "
                                     "the buttons change the period and a legend click hides a line. A decade button "
-                                    "starts every line again at $10,000; the latest decade runs to the latest month." + _cmp_sub,
+                                    "starts every line again at $10,000; the latest decade runs to the latest month."
+                                    + _ds_line + _cmp_sub,
                                     anchor="ov-growth"))
-                        ae_plot(ae_fig_growth(strat_returns, bench_returns, balanced_data, lev_tag), f"Growth of ${INITIAL_CAPITAL:,}",
+                        ae_plot(ae_fig_growth(strat_returns, bench_returns, balanced_data, lev_tag, ds=_ds_run),
+                                f"Growth of ${INITIAL_CAPITAL:,}",
                                 "ae_growth")
                         ae_md('<p style="text-align:center;font-size:12px;color:#8A8680;margin:-0.75rem 0 1rem;">'
                               "Ending value &middot; yearly return, for the period selected</p>")
@@ -9810,8 +9996,9 @@ if run_button:
                                       [("rd-dd", "Drawdowns"), ("rd-context", "Drawdowns in context"),
                                        ("rd-annual", "Annual returns")]))
                         ae_md(ae_h3("Drawdowns", "How far each portfolio sat below its last high, from daily closes or month-end values."
-                                    + _cmp_sub, anchor="rd-dd"))
-                        ae_plot(ae_fig_drawdowns(strat_returns, bench_returns, balanced_data, daily_equity, spy_daily_equity, lev_tag),
+                                    + _ds_line + _cmp_sub, anchor="rd-dd"))
+                        ae_plot(ae_fig_drawdowns(strat_returns, bench_returns, balanced_data, daily_equity, spy_daily_equity, lev_tag,
+                                                 ds=_ds_run),
                                 "Drawdowns", "ae_drawdowns")
                         # Drawdowns in context (moved here from the Chart Dashboard, November 21, 2026): this run's
                         # drawdowns of 10% or more, with the fixed study's shaded range beside them.
@@ -9822,7 +10009,7 @@ if run_button:
                             _ddc_cal = market_trading_dates(daily_prices)
                             _ddc_fig, _ddc_sub = ae_fig_drawdown_context(
                                 daily_equity, balanced_data, spy_daily_equity, _ddc_cal,
-                                pd.Timestamp(_p0.year, _p0.month, 1), lev_tag, _ddc_b, _ddc_note, ddc_live())
+                                pd.Timestamp(_p0.year, _p0.month, 1), lev_tag, _ddc_b, _ddc_note, ddc_live(), ds=_ds_run)
                             ae_md(ae_h3("Drawdowns in context", _ddc_sub, anchor="rd-context"))
                             ae_plot(_ddc_fig, "Drawdowns in Context", "ae_drawdown_context")
                         except Exception as _ddc_exc:  # noqa: BLE001 - the section must never take the tab down
@@ -9842,8 +10029,10 @@ if run_button:
                                             "good" if _ys.min() >= _yb.min() else "bad"))
                         ae_md(ae_h3("Annual returns",
                                     "Calendar-year returns. The 60/40 is one legend click away."
-                                    + (" " + ae_esc("; ".join(_partial)) + "." if _partial else ""), _pills, anchor="rd-annual"))
-                        ae_plot(ae_fig_annual(strat_returns, bench_returns, balanced_data, lev_tag), "Annual Returns", "ae_annual")
+                                    + (" " + ae_esc("; ".join(_partial)) + "." if _partial else "") + _ds_bars,
+                                    _pills, anchor="rd-annual"))
+                        ae_plot(ae_fig_annual(strat_returns, bench_returns, balanced_data, lev_tag, ds=_ds_run),
+                                "Annual Returns", "ae_annual")
 
                     # =====================================================================
                     # STRATEGY HEALTH
