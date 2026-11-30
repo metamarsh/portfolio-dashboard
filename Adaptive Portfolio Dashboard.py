@@ -4868,7 +4868,7 @@ def ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag="", ds=No
     when one was typed, comes last."""
     out = [("Strategy", strat_returns, BRAND_PURPLE, 2.6, None)]
     if ds is not None:
-        out.append((DS_COLUMN, ds["r"], BRAND_PURPLE_FADE, 2.2, AE_DS_DASH))
+        out.append((ds.get("name") or DS_COLUMN, ds["r"], BRAND_PURPLE_FADE, 2.2, AE_DS_DASH))
     for e in sorted((e for e in balanced_data if not e.get("custom")), key=lambda e: 0 if e["label"] == "80/20" else 1):
         r = e["returns"].dropna() if e.get("returns") is not None else None
         if r is not None and len(r):
@@ -5017,6 +5017,8 @@ AE_DD_LOOK = {
     "S&P 500": ("#6B7280", "11px,4px,3px,4px", 2.0, "#4B5563"),
     # The default run (November 29, 2026): the Default settings column's color, dashed.
     "Default settings": (BRAND_PURPLE_FADE, AE_DS_DASH, 2.2, AE_DS_TEXT),
+    # A pinned run in its place (November 29, 2026, Phase 2; PIN_COLUMN): the same look.
+    "Pinned run": (BRAND_PURPLE_FADE, AE_DS_DASH, 2.2, AE_DS_TEXT),
 }
 # The strategy's fill is lightest at 0% and darkest at its deepest point (gradient stop 0 is the lowest value).
 AE_DD_FILL = [[0.0, "rgba(75,63,143,0.26)"], [1.0, "rgba(75,63,143,0.04)"]]
@@ -5058,7 +5060,7 @@ def ae_fig_drawdowns(strat_returns, bench_returns, balanced_data, daily_equity, 
     if daily_equity is not None and len(daily_equity):
         daily["Strategy"] = daily_equity
         if ds is not None and ds.get("deq") is not None and len(ds["deq"]):
-            daily[DS_COLUMN] = ds["deq"]
+            daily[ds.get("name") or DS_COLUMN] = ds["deq"]
         for e in balanced_data:
             de = e.get("daily_equity")
             if de is not None and len(de):
@@ -5370,6 +5372,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         if len(ds_e) < 2:
             ds_e = None
     eps_b = ddc_episodes(ds_e) if ds_e is not None else []
+    dw = (ds.get("w") if ds is not None else None) or ds_words()   # its names: default settings or a pinned run
     pairs = ddc_pairs(e, ds_e, end) if ds_e is not None else []
     if ds_e is not None:
         top = []
@@ -5377,7 +5380,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
             if da <= -DDC_MIN or low_b is None:
                 label = ddc_row_label(ddc_years(pa, ta), rec_text(pa, ra))
             else:
-                label = ddc_row_label(ddc_years(low_b[0], low_b[1]), "default settings only")
+                label = ddc_row_label(ddc_years(low_b[0], low_b[1]), f"{dw['lower']} only")
             row = dict(mag=-da * 100.0, color=DDC_BACKTEST, label=label,
                        text=ae_neg(f"{da:.1%}") if da < -0.0005 else "0%",
                        hover=(hover(f"This backtest, {ddc_years(pa, ta)}", pa, ta, ra, da, "backtest") if da < -0.0005
@@ -5385,8 +5388,8 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
             if low_b is not None:
                 pb, tb, rb, db = low_b
                 row.update(ds_mag=-db * 100.0, ds_text=ae_neg(f"{db:.1%}") if db < -0.0005 else "0%",
-                           ds_hover=(hover(f"{DS_COLUMN}, {ddc_years(pb, tb)}", pb, tb, rb, db, "backtest")
-                                     if db < -0.0005 else f"<b>{DS_COLUMN}</b><br>Not below its high over these dates"))
+                           ds_hover=(hover(f"{dw['Name']}, {ddc_years(pb, tb)}", pb, tb, rb, db, "backtest")
+                                     if db < -0.0005 else f"<b>{dw['Name']}</b><br>Not below its high over these dates"))
             top.append(row)
     if live is not None:
         depth, peak, last = live
@@ -5409,7 +5412,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
                            label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_text(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
     if eps_b:
         p, t, r, d = min(eps_b, key=lambda x: x[3])
-        nm = f"{DS_COLUMN} (backtest)"
+        nm = f"{dw['Name']} (backtest)"
         bottom.append(dict(mag=-d * 100.0, color=DDC_DS_FILL, edge=BRAND_PURPLE_FADE, text=ae_neg(f"{d:.1%}"),
                            label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_text(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
     for key, ticker in DDC_BENCH:
@@ -5439,7 +5442,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     # The colour key sits under the top title, beside the bars it names (November 29, 2026; it was under the
     # lower part's axis), saying which bar of a pair is which. On a phone a pair's names take two lines.
     keys = ([("This backtest" + (" (upper bar)" if ds_e is not None else ""), DDC_BACKTEST, DDC_BACKTEST)]
-            + ([(f"{DS_COLUMN} (lower bar)", DDC_DS_FILL, BRAND_PURPLE_FADE)] if ds_e is not None else [])
+            + ([(f"{dw['Name']} (lower bar)", DDC_DS_FILL, BRAND_PURPLE_FADE)] if ds_e is not None else [])
             + ([("Live account", BRAND_PURPLE, BRAND_PURPLE)] if live is not None else []))
     key_h = DDC_KEY_H + (22 if mob and ds_e is not None else 0)
     M_T, M_B = M_T + key_h, M_B - DDC_KEY_H
@@ -5554,15 +5557,15 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         parts.append(f"No drawdown of 10% or more from {start:%B %Y} to {end:%B %Y}.")
     if ds_e is not None:
         big_b = sorted([x for x in eps_b if x[3] <= -DDC_MIN], key=lambda x: x[3])
-        said = ("In each row the upper, solid bar is this backtest and the lower, outlined bar is the default "
-                "settings' deepest fall over the same dates.")
+        said = ("In each row the upper, solid bar is this backtest and the lower, outlined bar is "
+                f"{dw['poss']} deepest fall over the same dates.")
         if big_b:
             pb, tb, _rb, db = big_b[0]
             n_b = len(big_b)
-            said += (f" On the default settings: {n_b} drawdown{'s' if n_b != 1 else ''} of 10% or more, the "
+            said += (f" {dw['on']}: {n_b} drawdown{'s' if n_b != 1 else ''} of 10% or more, the "
                      f"deepest {ae_neg(f'{db:.1%}')} in {ddc_years(pb, tb)}.")
         else:
-            said += " On the default settings: no drawdown of 10% or more."
+            said += f" {dw['on']}: no drawdown of 10% or more."
         if len(pairs) > DDC_MAX_ROWS and len(big) <= DDC_MAX_ROWS:
             said += f" The {DDC_MAX_ROWS} deepest rows are shown."
         if ds.get("note"):
@@ -5623,7 +5626,7 @@ def ae_fig_lines(lines, height=300, yfmt=None, ref=None, yrange=None, fills=None
     return fig
 
 
-def ae_fig_underwater(uw_s, uw_b, lev_tag="", uw_ds=None, height=300):
+def ae_fig_underwater(uw_s, uw_b, lev_tag="", uw_ds=None, height=300, uw_name=None):
     """Months since the last month-end high, as bars. uw_ds (November 29, 2026): the default run's, drawn as the
     default settings' dashed line, stepped to sit on the bars."""
     fig = go.Figure()
@@ -5633,9 +5636,10 @@ def ae_fig_underwater(uw_s, uw_b, lev_tag="", uw_ds=None, height=300):
     fig.add_trace(go.Bar(x=uw_s.index, y=uw_s.values, name="Strategy", marker=dict(color=BRAND_PURPLE, opacity=0.9),
                          hovertemplate="Strategy: %{y} months<extra></extra>"))
     if uw_ds is not None and len(uw_ds):
-        fig.add_trace(go.Scatter(x=uw_ds.index, y=uw_ds.values, mode="lines", name=DS_COLUMN,
+        nm = uw_name or DS_COLUMN    # the default settings, or a pinned run (November 29, 2026, Phase 2)
+        fig.add_trace(go.Scatter(x=uw_ds.index, y=uw_ds.values, mode="lines", name=nm,
                                  line=dict(color=BRAND_PURPLE_FADE, width=2.2, dash=AE_DS_DASH, shape="hvh"),
-                                 hovertemplate=f"{DS_COLUMN}: %{{y}} months<extra></extra>"))
+                                 hovertemplate=f"{nm}: %{{y}} months<extra></extra>"))
     ae_layout(fig, height=height)
     fig.update_layout(barmode="overlay", bargap=0, legend=dict(y=-0.16, font=dict(size=11.5)))
     return fig
@@ -5822,9 +5826,10 @@ def hl_held_text(a, b):
     return fmt(a, b), fmt(b, a)
 
 
-def hl_fig_rel(rel, held_a, held_b, bears=None):
+def hl_fig_rel(rel, held_a, held_b, bears=None, w=None):
     """This run's growth over the default run's, green above 1 (ahead) and red below. Hover: each run's funds
-    that month."""
+    that month. w: the run compared with's names (ds_words; a pinned run's since November 29, 2026, Phase 2)."""
+    w = w or ds_words()
     fig = go.Figure()
     one = pd.Series(1.0, index=rel.index)
     for part, color in ((rel.clip(lower=1.0), HL_UP_FILL), (rel.clip(upper=1.0), HL_DOWN_FILL)):
@@ -5839,9 +5844,9 @@ def hl_fig_rel(rel, held_a, held_b, bears=None):
             continue
         a, b = hl_held_text(held_a.get(f"{d:%Y-%m}"), held_b.get(f"{d:%Y-%m}"))
         lead = (v - 1.0) * 100
-        tx.append(f"This run ÷ default settings: <b>{v:.2f}</b> ({abs(lead):.1f}% {'ahead' if lead >= 0 else 'behind'})"
-                  f"<br>This run held {a}<br>Default settings held {b}")
-    fig.add_trace(go.Scatter(x=rel.index, y=rel.values, mode="lines", name="This run ÷ default settings",
+        tx.append(f"This run ÷ {w['lower']}: <b>{v:.2f}</b> ({abs(lead):.1f}% {'ahead' if lead >= 0 else 'behind'})"
+                  f"<br>This run held {a}<br>{w['Name']} held {b}")
+    fig.add_trace(go.Scatter(x=rel.index, y=rel.values, mode="lines", name=f"This run ÷ {w['lower']}",
                              line=dict(color=BRAND_PURPLE, width=2.2), hovertext=tx,
                              hovertemplate="%{hovertext}<extra></extra>", showlegend=False))
     hl_bear_bands(fig, bears)
@@ -5851,9 +5856,11 @@ def hl_fig_rel(rel, held_a, held_b, bears=None):
     return fig
 
 
-def hl_fig_years(yt, bears=None):
+def hl_fig_years(yt, bears=None, w=None):
     """Calendar-year gaps as bars, green when this run did better. Hatched: years the default settings lost money.
-    Part years are narrower and faint. Buttons switch between the return gap and the worst-drawdown gap."""
+    Part years are narrower and faint. Buttons switch between the return gap and the worst-drawdown gap.
+    w: the run compared with's names (ds_words; a pinned run's since November 29, 2026, Phase 2)."""
+    w = w or ds_words()
     fig = go.Figure()
     if yt is None or not len(yt):
         return fig
@@ -5886,7 +5893,7 @@ def hl_fig_years(yt, bears=None):
         tx = []
         for row, g in zip(yt.to_dict("records"), y):
             if col == "gap":
-                t = (f"{head(row)}<br>This run {pct(row['a'])}, default settings {pct(row['b'])}"
+                t = (f"{head(row)}<br>This run {pct(row['a'])}, {w['lower']} {pct(row['b'])}"
                      f"<br>Gap {ae_neg(f'{g * 100:+.1f}')} pts")
             else:
                 if not np.isfinite(g):
@@ -5895,9 +5902,9 @@ def hl_fig_years(yt, bears=None):
                     verdict = "<br>About the same fall"
                 else:
                     verdict = f"<br>This run fell {abs(g) * 100:.1f} pts {'less' if g > 0 else 'more'}"
-                t = f"{head(row)}<br>Worst drawdown: this run {pct(row['dd_a'])}, default settings {pct(row['dd_b'])}{verdict}"
+                t = f"{head(row)}<br>Worst drawdown: this run {pct(row['dd_a'])}, {w['lower']} {pct(row['dd_b'])}{verdict}"
             if row["b"] < 0:
-                t += "<br>The default settings lost money this year"
+                t += f"<br>{w['The']} lost money this year"
             tx.append(t)
         fig.add_trace(go.Bar(x=mid, y=y, width=wid, name=label, showlegend=False, visible=(v_i == 0),
                              marker=dict(color=color, opacity=opac, pattern=pat, line=dict(width=0)),
@@ -5908,7 +5915,7 @@ def hl_fig_years(yt, bears=None):
                                  showlegend=True, visible=(v_i == 0)))
             tags.append(v_i)
     if any(lost):
-        fig.add_trace(go.Bar(x=[None], y=[None], name="Default settings lost money that year", hoverinfo="skip",
+        fig.add_trace(go.Bar(x=[None], y=[None], name=f"{w['Name']} lost money that year", hoverinfo="skip",
                              showlegend=True,
                              marker=dict(color="#8A8F98", pattern=dict(shape="/", fgcolor="#ffffff", size=7,
                                                                        solidity=0.32, fillmode="overlay"))))
@@ -8008,10 +8015,25 @@ def ds_chart_run(state):
     r = entry.get("r")
     if r is None or not len(r):
         return None
-    note = "" if cmp.get("same") else f"The default settings' results run from {r.index[0]:%B %Y} to {r.index[-1]:%B %Y}."
+    # A pinned run in place of the default run (November 29, 2026, Phase 2): "w" is how the page names the run
+    # (ds_words) and "name" its lines' name. With no pin both are the default settings', as before.
+    w = ds_words(state.get("pin"))
+    note = "" if cmp.get("same") else f"{w['Poss']} results run from {r.index[0]:%B %Y} to {r.index[-1]:%B %Y}."
+    deq = entry.get("deq")
+    if w["pin"]:
+        # A pinned run can reach further than this run either way; it is drawn over the months both runs have,
+        # as the default run always is (code review, November 30, 2026).
+        if not cmp.get("same") and (r.index[0], r.index[-1]) != (cmp["first"], cmp["last"]):
+            note = (f"{w['Poss']} results run from {r.index[0]:%B %Y} to {r.index[-1]:%B %Y}; it is drawn over the "
+                    f"months both runs have, {cmp['first']:%B %Y} to {cmp['last']:%B %Y}.")
+        r = r[(r.index >= cmp["first"]) & (r.index <= cmp["last"])]
+        if deq is not None and len(deq):
+            lo = pd.Timestamp(year=cmp["first"].year, month=cmp["first"].month, day=1)
+            deq = deq[(deq.index >= lo) & (deq.index <= cmp["last"])]
     # "held" ({"YYYY-MM": frozenset of tickers}, saved with every default run) and "rf" (its cash returns) feed
     # the Strategy Health tab's comparison section (November 29, 2026).
-    return {"r": r, "deq": entry.get("deq"), "note": note, "held": entry.get("held") or {}, "rf": base.get("rf")}
+    return {"r": r, "deq": deq, "note": note, "held": entry.get("held") or {}, "rf": base.get("rf"),
+            "w": w, "name": w["Name"]}
 
 
 def ds_prepare(params, run_rules, plan, run_daily, strat_returns, strat_metrics, daily_equity, trade_df,
@@ -8104,6 +8126,226 @@ def ds_nearby(state, A, progress=None):
             "n_run": int(A["block_n"]), "n_base": len(vals), "fresh": int(stats["fresh"])}
 
 
+# ---- a pinned run in place of the default settings (November 29, 2026, Phase 2) ----
+# Tyler's request of November 29, 2026: let him pin any earlier run as the baseline in place of the default
+# settings. Every Run Backtest saves what its results page draws of the run (monthly returns, daily equity
+# curve, funds per month, cash returns and settings) in reality_check_cache\recent_runs.pkl, the latest PIN_MAX
+# kept; a run repeated with the same settings and the same results takes its earlier copy's place. The
+# sidebar's "Compare with" menu, under the compare switch, lists them. With one picked, the Overview's card, the
+# Performance Summary's column, the Growth of $10,000, Drawdowns, Drawdowns in context and Annual returns charts
+# and the Strategy Health tab draw it, named "Pinned run", where they drew the default settings. Nothing is run
+# again for it: it is shown as it was run. The menu starts on the default settings, which leaves everything as
+# it was. The Reality Check's nearby settings are compared for the default settings only. Build and checks:
+# C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Pinned Run Compare 2026-11-29\
+PIN_COLUMN = "Pinned run"              # the pinned run's name on the page
+PIN_NONE = "default"                   # the menu's value for the default settings
+PIN_FILE = os.path.join(RC_CACHE_DIR, "recent_runs.pkl")
+PIN_MAX = 20                           # saved runs kept (the oldest go first; the run picked is always kept)
+
+
+def ds_words(pin=None):
+    """How the page names the run a run is compared with: the default settings (pin None) or a pinned run."""
+    if not pin:
+        return {"Name": DS_COLUMN, "lower": "default settings", "the": "the default settings",
+                "The": "The default settings", "poss": "the default settings'", "Poss": "The default settings'",
+                "short_poss": "the default's", "on": "On the default settings", "nav": "Against default",
+                "link": "Against the default settings", "title": DS_TITLE, "pin": False, "lev": False}
+    return {"Name": PIN_COLUMN, "lower": "pinned run", "the": "the pinned run", "The": "The pinned run",
+            "poss": "the pinned run's", "Poss": "The pinned run's", "short_poss": "the pinned run's",
+            "on": "In the pinned run", "nav": "Against pinned run", "link": "Against the pinned run",
+            "title": "Compared with the pinned run", "pin": True, "lev": bool(pin.get("lev"))}
+
+
+def ds_lev_note(run_lev, w):
+    """The Strategy Health section's sentence on leverage, with a leading space, or ""."""
+    if not w["pin"]:
+        return " This run is levered; the default settings never are." if run_lev else ""
+    if run_lev and w["lev"]:
+        return " Both runs are levered."
+    if run_lev:
+        return " This run is levered; the pinned run is not."
+    return " The pinned run is levered; this run is not." if w["lev"] else ""
+
+
+def ds_excess_note(run_lev, w):
+    """The excess return card's sentence on the dashed line's benchmark, with a leading space, or ""."""
+    if not w["pin"]:
+        return (" The dashed default settings line is over the plain S&P 500, since the default settings are "
+                "never levered." if run_lev else "")
+    return " The dashed pinned run line is over the plain S&P 500." if run_lev else ""
+
+
+def ds_is_default(params, rules):
+    """True when a run is on the default settings (ds_prepare's own test; the period aside)."""
+    own = ds_default_params(params["backtest_start"], params.get("backtest_end", ""))
+    return ds_signature(params, rules) == ds_signature(own, ds_default_backfill_rules())
+
+
+def pin_load():
+    """The saved runs, {id: entry}, or {} (never raises)."""
+    try:
+        with open(PIN_FILE, "rb") as fh:
+            runs = _rc_pickle.load(fh)
+        if not isinstance(runs, dict):
+            return {}
+        return {k: v for k, v in runs.items() if isinstance(v, dict) and isinstance(v.get("r"), pd.Series)
+                and isinstance(v.get("t"), (int, float)) and hasattr(v.get("when"), "hour")}
+    except Exception:
+        return {}
+
+
+def pin_time(t, year=False):
+    """A saved run's time: "Nov 29, 11:46 p.m.", or with year "November 29, 2026, 11:46 p.m."."""
+    hm = f"{t.hour % 12 or 12}:{t:%M} {'a.m.' if t.hour < 12 else 'p.m.'}"
+    return f"{t:%B} {t.day}, {t:%Y}, {hm}" if year else f"{t:%b} {t.day}, {hm}"
+
+
+def pin_label(entry):
+    """One saved run in the sidebar menu: when it ran, what it changed from the default settings (the first
+    two changes), its years and its Sortino ratio."""
+    ch = entry.get("changes") or []
+    what = "Default settings" if not ch else "; ".join(ch[:2]) + (f" and {len(ch) - 2} more" if len(ch) > 2 else "")
+    r = entry["r"]
+    s = entry.get("S", np.nan)
+    parts = [pin_time(entry["when"]), what, f"{r.index[0]:%Y}\u2013{r.index[-1]:%Y}" if len(r) else "",
+             f"Sortino {s:.2f}" if np.isfinite(s) else ""]
+    return " \u00b7 ".join(p for p in parts if p)
+
+
+def pin_entry(params, rules, strat_returns, strat_metrics, daily_equity, trade_df, rf_monthly, prices_through,
+              levered):
+    """What is kept of a run for the Compare with menu: what its results page draws of it, as it is."""
+    t = _rc_time.time()
+    p = {k: v for k, v in params.items() if k != "g1"}
+    p["g1"] = {k: v for k, v in (params.get("g1") or {}).items() if k != "yield_series"}
+    base_rules = ds_default_backfill_rules()
+    own = ds_default_params(params["backtest_start"], params.get("backtest_end", ""))
+    sig = ds_signature(params, rules)
+    changes = ([] if sig == ds_signature(own, base_rules)
+               else (ds_changes(params, rules, own, base_rules) or ["A setting the menu does not name"]))
+
+    def num(key):
+        v = strat_metrics.get(key, np.nan)
+        return float(v) if isinstance(v, (int, float, np.floating, np.integer)) else np.nan
+
+    entry = {"id": f"{t:.6f}", "t": t, "when": ae_local_now(), "sig": sig, "params": p,
+             "rules": {k: list(v) for k, v in rules.items()}, "changes": changes,
+             "r": strat_returns.dropna().astype(float), "deq": daily_equity, "held": ds_held(trade_df),
+             "rf": rf_monthly, "S": num("Sortino Ratio"), "C": num("CAGR"), "D": num("Max Drawdown (Daily)"),
+             "prices": prices_through, "lev": bool(levered), "stamp": ds_engine_stamp()}
+    entry["label"] = pin_label(entry)
+    return entry
+
+
+def pin_save(entry, keep=None):
+    """Add a run to the saved runs. A run with the same settings and the same monthly returns as a saved one is
+    not saved again: the copy saved first stays as it was (its name, time, prices and daily curve), so a name in
+    the menu never changes; Streamlit's menu keeps the name the user picked, and a changed name would drop the
+    pick (code review, November 30, 2026). Past PIN_MAX the oldest go, never the run picked (keep). Never raises."""
+    try:
+        runs = pin_load()
+        for old in runs.values():
+            r_old = old.get("r")
+            if (old.get("sig") == entry["sig"] and r_old.index.equals(entry["r"].index)
+                    and np.array_equal(r_old.values, entry["r"].values)):
+                return True
+        taken = {e.get("label") for e in runs.values()}
+        label, n = entry["label"], 2
+        while label in taken:
+            label, n = f"{entry['label']} ({n})", n + 1
+        entry["label"] = label
+        runs[entry["id"]] = entry
+        if len(runs) > PIN_MAX:
+            order = sorted((k for k in runs if k not in (keep, entry["id"])), key=lambda k: runs[k].get("t", 0.0))
+            for k in order[:len(runs) - PIN_MAX]:
+                del runs[k]
+        os.makedirs(RC_CACHE_DIR, exist_ok=True)
+        tmp = f"{PIN_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "wb") as fh:
+            _rc_pickle.dump(runs, fh, protocol=4)
+        os.replace(tmp, PIN_FILE)
+        return True
+    except Exception:
+        return False
+
+
+def pin_menu(runs):
+    """The Compare with menu: its choices (the default settings, then the saved runs, newest first) and labels."""
+    ids = sorted(runs, key=lambda k: runs[k].get("t", 0.0), reverse=True)
+    labels = {PIN_NONE: "The default settings"}
+    labels.update({k: str(runs[k].get("label") or k) for k in ids})
+    return [PIN_NONE] + ids, labels
+
+
+def pin_changes(params, rules, pin, run_r):
+    """What this run changed from the pinned run, in sidebar order, then its months: none when the settings and
+    the months are the same."""
+    pp = pin.get("params") or {}
+
+    def strip(rr, prm):
+        # A G1 fund outside the basket carries its own history row; the G1 line names that change.
+        g = prm.get("g1") or {}
+        f = g.get("fund") if g.get("enabled") else None
+        basket = set(prm.get("fixed_tickers", [])) | set(prm.get("equity_tickers", []))
+        return {k: v for k, v in rr.items() if not (k == f and k not in basket)}
+
+    out = [c for c in ds_changes(params, strip(rules, params), pp, strip(pin.get("rules") or {}, pp))
+           if not c.startswith("G1 cash rule")]
+    g_a = {k: v for k, v in (params.get("g1") or {}).items() if k != "yield_series"}
+    g_b = pp.get("g1") or {}
+    on_a, on_b = bool(g_a.get("enabled")), bool(g_b.get("enabled"))
+    if on_a != on_b:
+        out.append(f"G1 cash rule {'on' if on_b else 'off'} \u2192 {'on' if on_a else 'off'}")
+    elif on_a and json.dumps(_rc_plain(g_a), sort_keys=True) != json.dumps(_rc_plain(g_b), sort_keys=True):
+        out.append("G1 cash rule settings changed")
+    if not out and pin.get("sig") != ds_signature(params, rules):
+        out.append("A setting this card does not name")
+    b = pin["r"]
+    if len(run_r) and len(b):
+        if run_r.index[0] != b.index[0]:
+            out.append(f"Start {b.index[0]:%b %Y} \u2192 {run_r.index[0]:%b %Y}")
+        if run_r.index[-1] != b.index[-1]:
+            out.append(f"End {b.index[-1]:%b %Y} \u2192 {run_r.index[-1]:%b %Y}")
+    return out
+
+
+def pin_prepare(pin, params, run_rules, strat_returns, strat_metrics, daily_equity, trade_df, rf_monthly):
+    """ds_prepare's state with a pinned run in place of the default run, plus "pin". Nothing is run: the pinned
+    run is compared as it was saved."""
+    entry = {"r": pin["r"], "deq": pin.get("deq"), "held": pin.get("held") or {}}
+    try:
+        changes = pin_changes(params, run_rules, pin, strat_returns.dropna())
+    except Exception:       # a run saved with settings this version reads differently
+        changes = ["A setting this card does not name"]
+    state = {"on": True, "default": False, "error": None, "cmp": None, "fresh": False, "pin": pin,
+             "changes": changes,
+             "base": {"entry": entry, "rf": pin.get("rf"), "params": pin.get("params")}}
+    state["cmp"] = ds_compare(strat_returns, daily_equity, strat_metrics, ds_held(trade_df), entry, rf_monthly,
+                              pin.get("rf"))
+    if state["cmp"] is None:
+        state["error"] = "The pinned run has no results in the months this run covers."
+    return state
+
+
+def pin_notes(pin, changed, identical):
+    """The comparison card's footnotes for a pinned run."""
+    px = pin.get("prices")
+    ch = pin.get("changes") or []
+    out = [f"Pinned run: run {pin_time(pin['when'], year=True)}"
+           + (f", on prices through the {px:%B} {px.day}, {px:%Y} close" if px is not None else "")
+           + ("; on the default settings at the time" if not ch
+              else "; its changes from the default settings at the time: " + "; ".join(ch))
+           + ("; levered" if pin.get("lev") else "") + "."]
+    if not changed and not identical:
+        out.append("The settings are the pinned run's, so the gap comes from prices or engine code that changed "
+                   "since it ran.")
+    if pin.get("stamp") != ds_engine_stamp():
+        out.append("The engine file has changed since the pinned run was made; its figures are what that version "
+                   "showed.")
+    out.append("The pinned run is shown as it was run: nothing is run again for it.")
+    return out
+
+
 # ---- drawing the card -------------------------------------------------------
 
 def ds_change_pill(a, b, kind, band, better):
@@ -8127,7 +8369,7 @@ def ds_change_pill(a, b, kind, band, better):
     return ae_pill(text, "good" if (d > 0) == bool(better) else "bad")
 
 
-def ds_verdict(a, b, near=None, band=DS_BAND):
+def ds_verdict(a, b, near=None, band=DS_BAND, who="the default settings"):
     """The card's headline read of this run's Sortino (a) against the default run's (b): (tone, pill text,
     sentence). near is (this run's nearby average, the default run's) once the Reality Check has them.
 
@@ -8140,8 +8382,8 @@ def ds_verdict(a, b, near=None, band=DS_BAND):
         return "neutral", "No Sortino to compare", "One of the two runs has no Sortino ratio, so there is no read."
     d = round(round(a, 2) - round(b, 2), 2)
     flat = abs(d) < band
-    same_text = f"Sortino is about the same as the default settings as tested ({_rc_f2(b)} against {_rc_f2(a)})"
-    moved_text = (f"Sortino is {_rc_f2(abs(d))} {'higher' if d > 0 else 'lower'} than the default settings as "
+    same_text = f"Sortino is about the same as {who} as tested ({_rc_f2(b)} against {_rc_f2(a)})"
+    moved_text = (f"Sortino is {_rc_f2(abs(d))} {'higher' if d > 0 else 'lower'} than {who} as "
                   f"tested ({_rc_f2(b)} to {_rc_f2(a)})")
     if near is None or not (np.isfinite(near[0]) and np.isfinite(near[1])):
         if flat:
@@ -8171,7 +8413,10 @@ def ds_card_html(state, near=None, rc="off"):
     this run), "wait" (it is still running), "done" or "failed".
     """
     esc = ae_esc
-    head = f'<span class="ae-card-l">{esc(DS_TITLE)}</span>'
+    # With a pinned run (November 29, 2026, Phase 2) the card names it in place of the default settings.
+    pin = state.get("pin")
+    w = ds_words(pin)
+    head = f'<span class="ae-card-l">{esc(w["title"])}</span>'
     if state.get("default"):
         return ('<div id="ov-defaults" class="ae-card ae-anchor" style="margin:0.5rem 0 0.2rem 0;padding:12px 16px">'
                 f'<div class="ae-row">{ae_pill("This is the default run", "neutral")}'
@@ -8180,9 +8425,9 @@ def ds_card_html(state, near=None, rc="off"):
                 'side here.</span></div></div>')
     cmp = state.get("cmp")
     if not cmp:
-        why = state.get("error") or "The default settings could not be run for this period."
+        why = state.get("error") or f"{w['The']} could not be run for this period."
         return ('<div id="ov-defaults" class="ae-card ae-anchor" style="margin:0.5rem 0 0.2rem 0">'
-                f'{head}<div class="ae-small">No comparison with the default settings for this run. {esc(why)}</div></div>')
+                f'{head}<div class="ae-small">No comparison with {esc(w["the"])} for this run. {esc(why)}</div></div>')
     m_a, m_b = cmp["run"], cmp["base"]
 
     def num(m, key):
@@ -8197,17 +8442,21 @@ def ds_card_html(state, near=None, rc="off"):
     pair = None
     if near and np.isfinite(near.get("run", np.nan)) and np.isfinite(near.get("base", np.nan)):
         pair = (near["run"], near["base"])
-    tone, label, text = ds_verdict(num(m_a, "Sortino Ratio"), num(m_b, "Sortino Ratio"), pair)
+    tone, label, text = ds_verdict(num(m_a, "Sortino Ratio"), num(m_b, "Sortino Ratio"), pair, who=w["the"])
     if cmp.get("identical"):
         tone, label = "neutral", "Identical"
-        text = ("Every month's return is the same as on the default settings, so the change made no difference "
-                "over this period.")
+        if not pin:
+            text = ("Every month's return is the same as on the default settings, so the change made no difference "
+                    "over this period.")
+        else:
+            text = ("Every month's return is the same as in the pinned run"
+                    + (", so the change made no difference over this period." if state.get("changes") else "."))
     else:
         d_dd = (round(abs(num(m_b, "Max Drawdown (Daily)")) * 100, 2)
                 - round(abs(num(m_a, "Max Drawdown (Daily)")) * 100, 2))
         if np.isfinite(d_dd) and abs(d_dd) >= 0.5:
             text += f" The worst daily drawdown is {abs(d_dd):.1f} points {'shallower' if d_dd > 0 else 'deeper'}."
-        if pair is None and rc == "off":
+        if pair is None and rc == "off" and not pin:
             text += (" One run's gap can be the luck of the exact setting. Turn on the Reality Check (sidebar) "
                      "and this card also compares the two runs' nearby settings.")
     rows = []
@@ -8218,7 +8467,7 @@ def ds_card_html(state, near=None, rc="off"):
             rows.append(("Sortino, average of nearby settings", _rc_f2(pair[1]), _rc_f2(pair[0]),
                          ds_change_pill(pair[0], pair[1], "ratio", DS_BAND, True), False))
     table = ['<div class="ae-tbl" style="margin:0"><table><thead><tr><th>Figure</th>'
-             f'<th>{esc(DS_COLUMN)}</th><th>This run</th><th>Change</th></tr></thead><tbody>']
+             f'<th>{esc(w["Name"])}</th><th>This run</th><th>Change</th></tr></thead><tbody>']
     for name, b_txt, a_txt, pill, bold in rows:
         table.append(('<tr class="ae-bold">' if bold else "<tr>")
                      + f'<td class="ae-k">{esc(name)}</td><td>{esc(b_txt)}</td>'
@@ -8227,7 +8476,7 @@ def ds_card_html(state, near=None, rc="off"):
     span = f"{cmp['first']:%B %Y} to {cmp['last']:%B %Y}"
     notes = []
     if cmp["same"]:
-        notes.append(f"Both runs cover {span} ({cmp['n']} months) on the same prices.")
+        notes.append(f"Both runs cover {span} ({cmp['n']} months)" + (" on the same prices." if not pin else "."))
     else:
         notes.append(f"The two runs cover different months, so both columns here are worked out on the "
                      f"{cmp['n']} months they share, {span}. The figures elsewhere on this page are for this "
@@ -8237,17 +8486,23 @@ def ds_card_html(state, near=None, rc="off"):
             notes.append("They held the same funds in every month.")
         else:
             notes.append(f"They held different funds in {cmp['held_diff']} of {cmp['held_n']} months.")
-    notes.append(f"Default settings: {ds_default_line()}.")
+    if pin:
+        notes.extend(pin_notes(pin, bool(state.get("changes")), bool(cmp.get("identical"))))
+    else:
+        notes.append(f"Default settings: {ds_default_line()}.")
     if pair:
         notes.append(f"Nearby settings: the main lookback a month either way on each leg, with the month-end "
                      f"trade on the same day and the days either side ({near['n_run']} backtests for this run, "
                      f"{near['n_base']} for the default settings), from the Reality Check. A quick read, not "
                      f"the 90% odds test.")
-    elif rc == "wait" and cmp["same"]:
+    elif rc == "wait" and cmp["same"] and not pin:
         notes.append("The Reality Check is still running. When it finishes, this card adds the two runs' "
                      "nearby settings.")
-    notes.append("The default run is saved and reused until its prices change.")
+    if not pin:
+        notes.append("The default run is saved and reused until its prices change.")
     chips = "".join(ae_tag(c) for c in state.get("changes", []))
+    if pin and not state.get("changes"):
+        chips = ae_tag("No setting changed")
     return ('<div id="ov-defaults" class="ae-card ae-anchor" style="margin:0.5rem 0 0.2rem 0">'
             f'<div class="ae-row" style="justify-content:space-between">{head}'
             f'{ae_pill(label, tone, RC_GLYPHS.get(tone))}</div>'
@@ -8287,6 +8542,29 @@ ds_on = st.sidebar.checkbox(
         "too (about 27 more backtests the first time, saved after that)."
     ),
 )
+# A pinned run in place of the default settings (November 29, 2026, Phase 2; see "a pinned run in place of the
+# default settings" above the card). The menu starts on the default settings, which leaves the comparison as
+# it was. Every Run Backtest adds the run to it.
+_pin_runs = pin_load()
+_pin_ids, _pin_labels = pin_menu(_pin_runs)
+ds_pin = st.sidebar.selectbox(
+    "Compare with",
+    _pin_ids,
+    index=0,
+    format_func=lambda k: _pin_labels.get(k, str(k)),
+    key="ds_pin",
+    disabled=not ds_on,
+    help=(
+        "The run this one is compared with: the default settings, or an earlier run pinned in their place. "
+        "Every Run Backtest is added to this list (the latest 20 are kept), named by when it ran, what it "
+        "changed from the default settings, its years and its Sortino ratio. Pick one, then press Run "
+        "Backtest: the comparison card, the Performance Summary, the Growth, Drawdowns, Drawdowns in context "
+        "and Annual returns charts and the Strategy Health tab show it as the Pinned run, as it was run; "
+        "nothing is run again for it. It stays picked until you change it or reload the page. The Reality "
+        "Check's nearby settings are compared for the default settings only."
+    ),
+)
+ds_pin_entry = _pin_runs.get(ds_pin) if ds_on and ds_pin != PIN_NONE else None
 # Extra comparison ticker (added November 21, 2026). Blank at startup: nothing
 # is downloaded or drawn for it. See "Extra comparison ticker" above
 # ae_series_set.
@@ -9805,7 +10083,24 @@ if run_button:
                     # behind them have not changed (ds_prepare). It reads this run's results and
                     # changes none of them. A failure here leaves a note on the card, nothing more.
                     ds_state = {"on": False}
-                    if ds_on:
+                    if ds_on and ds_pin_entry is not None:
+                        # A pinned run (November 29, 2026, Phase 2): compared as it was saved; nothing is run. A
+                        # run on the default settings is still saved as the default run for its period (all
+                        # ds_prepare does for one), so a later run without a pin finds it.
+                        try:
+                            with st.spinner("Comparing with the pinned run..."):
+                                if ds_is_default(params, backfill_rules):
+                                    try:
+                                        ds_prepare(params, backfill_rules, _ds_plan, daily_prices, strat_returns,
+                                                   strat_metrics, daily_equity, trade_df, rf_monthly, _ds_error)
+                                    except Exception:
+                                        pass
+                                ds_state = pin_prepare(ds_pin_entry, params, backfill_rules, strat_returns,
+                                                       strat_metrics, daily_equity, trade_df, rf_monthly)
+                        except Exception as _ds_exc:
+                            ds_state = {"on": True, "default": False, "cmp": None, "pin": ds_pin_entry,
+                                        "error": f"The comparison could not run ({_ds_exc})."}
+                    elif ds_on:
                         try:
                             with st.spinner("Comparing with the default settings..."):
                                 ds_state = ds_prepare(params, backfill_rules, _ds_plan, daily_prices, strat_returns,
@@ -9838,6 +10133,13 @@ if run_button:
                           f"<span>Latest prices: the {_last_px:%B} {_last_px.day}, {_last_px:%Y} close</span>"
                           + (f"<span>Results logged to {ae_esc(os.path.basename(RESULTS_FILE))}</span>" if _ae_logged else "")
                           + "</div>")
+                    # Every run is saved for the sidebar's Compare with menu (November 29, 2026, Phase 2): what this
+                    # page draws of it, as it is. A failure here changes nothing on the page.
+                    try:
+                        pin_save(pin_entry(params, backfill_rules, strat_returns, strat_metrics, daily_equity,
+                                           trade_df, rf_monthly, _last_px, leverage_enabled), keep=ds_pin)
+                    except Exception:
+                        pass
 
                     # Extra comparison ticker (November 21, 2026): say so when it was left out, and
                     # keep its short-history note for the headings of the places it appears.
@@ -9847,10 +10149,14 @@ if run_button:
                     # The default run on the charts (November 29, 2026): drawn when this run changed a setting
                     # and the comparison has a default run (ds_chart_run), with a sentence in each heading.
                     _ds_run = ds_chart_run(ds_state)
+                    # How the page names the run compared with: the default settings, or a pinned run (Phase 2).
+                    _ds_w = ds_words(ds_state.get("pin"))
+                    _ds_what = ("the same period on the default settings" if not _ds_w["pin"]
+                                else "the run picked under Compare with in the sidebar, as it was run")
                     _ds_note = (" " + ae_esc(_ds_run["note"])) if _ds_run and _ds_run["note"] else ""
-                    _ds_line = (" The Default settings line is the same period on the default settings." + _ds_note
+                    _ds_line = (f" The {_ds_w['Name']} line is {_ds_what}." + _ds_note
                                 if _ds_run else "")
-                    _ds_bars = (" The Default settings bars are the same period on the default settings." + _ds_note
+                    _ds_bars = (f" The {_ds_w['Name']} bars are {_ds_what}." + _ds_note
                                 if _ds_run else "")
 
                     tab_ov, tab_rc, tab_sig, tab_rd, tab_hl, tab_td = st.tabs(
@@ -10006,7 +10312,7 @@ if run_button:
                     with tab_ov:
                         _ov_links = [("ov-growth", "Growth of $10,000"), ("ov-summary", "Performance Summary"), ("ov-notes", "Run notes")]
                         if ds_state.get("cmp"):
-                            _ov_links.insert(0, ("ov-defaults", "Against the default settings"))
+                            _ov_links.insert(0, ("ov-defaults", _ds_w["link"]))
                         ae_md(ae_head(_eyebrow, f"Sortino {s_sort:.2f} over {_span}, with a worst drop of {abs(s_dd):.1%}", _desc,
                                       _ov_links))
                         _ov_tiles = st.empty()
@@ -10061,7 +10367,7 @@ if run_button:
                         # The default run's column, beside the strategy's, when this run changed a
                         # setting and the two cover the same months (November 20, 2026).
                         if ds_state.get("cmp") and ds_state["cmp"]["same"]:
-                            metric_cols.insert(1, (DS_COLUMN, ds_state["cmp"]["base"], BRAND_PURPLE_FADE))
+                            metric_cols.insert(1, (_ds_w["Name"], ds_state["cmp"]["base"], BRAND_PURPLE_FADE))
 
                         def _fmt_occurrence(ts, kind):
                             # (inline text, hover text) for the date beneath a value,
@@ -10133,7 +10439,7 @@ if run_button:
                             ("Period", [ae_esc(m.get("Period", "")) for _, m, _c in metric_cols], False),
                         ]
                         header_cells = "".join(
-                            f'<th><span class="ae-sw" style="background:{c}"></span>{ae_esc(label)}{lev_tag if label not in ("Strategy", DS_COLUMN) else ""}</th>'
+                            f'<th><span class="ae-sw" style="background:{c}"></span>{ae_esc(label)}{lev_tag if label not in ("Strategy", DS_COLUMN, PIN_COLUMN) else ""}</th>'
                             for label, _m, c in metric_cols)
                         html_parts = ['<div class="ae-tbl"><table>', f"<thead><tr><th>Metric</th>{header_cells}</tr></thead><tbody>"]
                         for metric, vals, is_bold in metrics_rows:
@@ -10141,8 +10447,8 @@ if run_button:
                             html_parts.append(('<tr class="ae-bold">' if is_bold else "<tr>") + f'<td class="ae-k">{metric}</td>{cells}</tr>')
                         html_parts.append("</tbody></table></div>")
                         ae_md(ae_h3("Performance Summary", "Key figures first, in bold. Hover the i beside a ratio for what it measures."
-                                    + (" The Default settings column is the same period on the default settings."
-                                       if any(_lbl == DS_COLUMN for _lbl, _m, _c in metric_cols) else "") + _cmp_sub,
+                                    + (f" The {_ds_w['Name']} column is {_ds_what}."
+                                       if any(_lbl == _ds_w["Name"] for _lbl, _m, _c in metric_cols) else "") + _cmp_sub,
                                     anchor="ov-summary"))
                         ae_md("".join(html_parts))
 
@@ -10424,7 +10730,7 @@ if run_button:
                                       "unless a chart says otherwise. Hover any chart for its values."
                                       + (" Gray bands mark S&P 500 bear markets: falls of 20% or more, from the peak to the low."
                                          if _hl_bears_in else ""),
-                                      ([("hl-diff", "Against default")]
+                                      ([("hl-diff", _ds_w["nav"])]
                                        if _ds_run and len(strat_returns.dropna().index.intersection(
                                            _ds_run["r"].dropna().index)) >= 2 else [])
                                       + [("hl-sortino", "Sortino"), ("hl-calmar", "Calmar"), ("hl-cagr", "Return"),
@@ -10483,6 +10789,13 @@ if run_button:
                             _hd["ex"] = ((_hd["rg"] - compute_rolling_cagr(_hd_b, 36)).dropna()
                                          if _hd_b is not None else pd.Series(dtype=float))
                         _hdn = _hd is not None
+                        # A pinned run that ends before this run: its chips name the month their figure is for.
+                        _hd_at = (f" ({_hd_r.index[-1]:%b %Y})" if _hdn and _ds_w["pin"] and len(_hd_r)
+                                  and _hd_r.index[-1] != strat_returns.dropna().index[-1] else "")
+
+                        def _hd_when(v):
+                            """The pinned figure's month, beside a figure only (not beside N/A)."""
+                            return _hd_at if np.isfinite(v) else ""
 
                         # ---- where the difference comes from (November 29, 2026) ----
                         # Only when the default run is drawn. Everything is on the months both runs have.
@@ -10494,28 +10807,31 @@ if run_button:
                             _h_deq_a = daily_equity if len(daily_equity) > 1 else None
                         if _hdn and len(_hix) >= 2:
                             ae_md(ae_h3("Where the difference comes from",
-                                        ae_esc("When this run beats or trails the default settings"
+                                        ae_esc(f"When this run beats or trails {_ds_w['the']}"
                                                + (f", over the months both have ({_hix[0]:%B %Y} to {_hix[-1]:%B %Y})"
                                                   if _ds_run["note"] else "")
                                                + ". Green means this run is ahead, red that it is behind."
-                                               + (" This run is levered; the default settings never are." if lev_tag else "")),
+                                               + ds_lev_note(bool(lev_tag), _ds_w)),
                                         anchor="hl-diff"))
 
                             # 1. Growth against the default settings
                             _rel = hl_rel_growth(_ha, _hb)
                             _rel_now = float(_rel.iloc[-1])
-                            _hl_card("hl_rel", "hl-rel", "Growth against the default settings",
-                                     ae_esc("This run's growth divided by the default settings' over the same months. Above "
+                            _hl_card("hl_rel", "hl-rel", f"Growth against {_ds_w['the']}",
+                                     ae_esc(f"This run's growth divided by {_ds_w['poss']} over the same months. Above "
                                             "the dotted line at 1 this run is ahead, and where the line climbs it is pulling "
                                             "ahead. Hover for what each run held that month; a fund only one of them held "
                                             "is in bold."
                                             + (" With trades during the month, that is what each run opened the month with."
-                                               if "hold_month" in trade_df.columns and trade_df["hold_month"].duplicated().any()
+                                               if ("hold_month" in trade_df.columns and trade_df["hold_month"].duplicated().any())
+                                               or (_ds_w["pin"] and rebal_freq_of(ds_state["pin"].get("params") or {})
+                                                   in REBAL_INTERIM_STEP)
                                                else "")),
                                      ae_now(f"Now {_rel_now:.2f}")
                                      + ae_tag(f"{abs(_rel_now - 1.0) * 100:.1f}% {'ahead' if _rel_now >= 1.0 else 'behind'}")
                                      + ae_tag(f"Ahead in {(_rel.iloc[1:] > 1.0).mean():.0%} of months"),
-                                     hl_fig_rel(_rel, ds_held(trade_df), _ds_run.get("held") or {}, _hl_bears_in))
+                                     hl_fig_rel(_rel, ds_held(trade_df), _ds_run.get("held") or {}, _hl_bears_in,
+                                                w=_ds_w))
 
                             # 2. Year by year
                             _yt = hl_years(_ha, _hb, _h_deq_a, _hd_deq)
@@ -10523,20 +10839,20 @@ if run_button:
                             _y_part = [f"{_row.year} covers {_row.first:%B} to {_row.last:%B}"
                                        for _row in _yt.itertuples() if _row.months < 12]
                             _hl_card("hl_years", "hl-years", "Year by year",
-                                     ae_esc("Each bar is this run's calendar-year return minus the default settings'. "
+                                     ae_esc(f"Each bar is this run's calendar-year return minus {_ds_w['poss']}. "
                                             "Green when this run did better, red when it did worse."
-                                            + (" Hatched bars are years the default settings lost money." if len(_y_lost) else "")
+                                            + (f" Hatched bars are years {_ds_w['the']} lost money." if len(_y_lost) else "")
                                             + (" Faint, narrower bars are part years: " + "; ".join(_y_part) + "."
                                                if _y_part else "")
                                             + (" The Worst drawdown gap button shows the gap in each year's worst fall "
                                                "instead, counted from the year's start: green when this run fell less."
                                                if _yt["dd_gap"].notna().any() else "")),
                                      ae_now(f"Higher return in {int((_yt['gap'] > HL_LEVEL).sum())} of {len(_yt)} years")
-                                     + (ae_tag(f"Higher in {int((_y_lost['gap'] > HL_LEVEL).sum())} of the default's "
+                                     + (ae_tag(f"Higher in {int((_y_lost['gap'] > HL_LEVEL).sum())} of {_ds_w['short_poss']} "
                                                f"{len(_y_lost)} down years") if len(_y_lost) else "")
                                      + (ae_tag(f"Smaller worst fall in {int((_yt['dd_gap'] > HL_LEVEL).sum())} of {len(_yt)} years")
                                         if _yt["dd_gap"].notna().any() else ""),
-                                     hl_fig_years(_yt, _hl_bears_in))
+                                     hl_fig_years(_yt, _hl_bears_in, w=_ds_w))
 
                             # 3. Five-year blocks
                             _blk = hl_block_rows(_ha, _hb, _h_deq_a, _hd_deq, rf_monthly, _hd_rf)
@@ -10551,7 +10867,7 @@ if run_button:
                                                 f"at the start" if _blk_0 > HL_BLOCK else
                                                 f"; the oldest block is the {_blk_0} months left over at the start"
                                                 if _blk_0 < HL_BLOCK else ""))
-                                            + ". In each cell this run comes first, then the default settings. Sortino and "
+                                            + f". In each cell this run comes first, then {_ds_w['the']}. Sortino and "
                                               "return a year are worked out as in the Performance Summary; the worst daily "
                                               "drawdown counts the falls inside each block."),
                                      ae_now(f"Better Sortino in {_blk_n['s']} of {_blk_n['n']} "
@@ -10569,10 +10885,10 @@ if run_button:
                             _sg_main = _sg36 if len(_sg36) else _sg24      # under 36 months in common: the 24-month line
                             if len(_sg_main):
                                 _hl_card("hl_sgap", "hl-sgap", "Rolling Sortino gap",
-                                         ae_esc(("This run's 36-month Sortino ratio minus the default settings'. Green when "
+                                         ae_esc((f"This run's 36-month Sortino ratio minus {_ds_w['poss']}. Green when "
                                                  "this run is ahead, red when it is behind. The faint line is 24 months."
                                                  if len(_sg36) else
-                                                 "This run's 24-month Sortino ratio minus the default settings'. Green when "
+                                                 f"This run's 24-month Sortino ratio minus {_ds_w['poss']}. Green when "
                                                  "this run is ahead, red when it is behind. The 36-month gap needs three years "
                                                  "both runs have.")
                                                 + (f" A window with almost no losing months gives a very large Sortino, so the "
@@ -10590,7 +10906,7 @@ if run_button:
                             _rg36g = (compute_rolling_cagr(_ha, 36) - compute_rolling_cagr(_hb, 36)).dropna()
                             if len(_rg12):
                                 _hl_card("hl_rgap", "hl-rgap", "Rolling return gap",
-                                         ae_esc("This run's 12-month return minus the default settings'. Green when this run "
+                                         ae_esc(f"This run's 12-month return minus {_ds_w['poss']}. Green when this run "
                                                 "is ahead, red when it is behind."
                                                 + (" The 36 months button shows the gap in the yearly rate over three years."
                                                    if len(_rg36g) else "")),
@@ -10609,63 +10925,63 @@ if run_button:
                             ("hl_sortino", "hl-sortino", "Rolling Sortino ratio",
                              "Above the dotted line at 1, the return has paid well for the losing months.",
                              ae_now(f"Now {_r2(_last(_rs36))}") + ae_tag(f"{_spy_n} {_r2(_last(_rb36))}")
-                             + (ae_tag(f"{DS_COLUMN} {_r2(_last(_hd['rs36']))}") if _hdn else ""),
+                             + (ae_tag(f"{_ds_w['Name']} {_r2(_last(_hd['rs36']))}{_hd_when(_last(_hd['rs36']))}") if _hdn else ""),
                              ae_fig_lines([("Strategy, 36 mo", _rs36, BRAND_PURPLE, 2.2, None),
                                            ("Strategy, 24 mo", _rs24, BRAND_PURPLE_FADE, 1.1, None)]
-                                          + _dsl(f"{DS_COLUMN}, 36 mo", "rs36")
+                                          + _dsl(f"{_ds_w['Name']}, 36 mo", "rs36")
                                           + [(f"{_spy_n}, 36 mo", _rb36, BRAND_INDIGO, 1.7, "dash")],
                                           height=HL_HEIGHT, yfmt=".2f", ref=1.0, tickfmt="~g")),
                             ("hl_calmar", "hl-calmar", "Rolling Calmar ratio",
                              "Return over the worst daily drawdown in the window; 60 months sees a real drawdown more often. "
                              "The axis stops at 5; hover shows the full value.",
                              ae_now(f"Now {_r2(_last(_rc60))}") + ae_tag(f"{_spy_n} {_r2(_last(_rcb60))}")
-                             + (ae_tag(f"{DS_COLUMN} {_r2(_last(_hd['rc60']))}") if _hdn else ""),
+                             + (ae_tag(f"{_ds_w['Name']} {_r2(_last(_hd['rc60']))}{_hd_when(_last(_hd['rc60']))}") if _hdn else ""),
                              ae_fig_lines([("Strategy, 60 mo", _rc60, BRAND_PURPLE, 2.2, None),
                                            ("Strategy, 36 mo", _rc36, BRAND_PURPLE_FADE, 1.1, None)]
-                                          + _dsl(f"{DS_COLUMN}, 60 mo", "rc60")
+                                          + _dsl(f"{_ds_w['Name']}, 60 mo", "rc60")
                                           + [(f"{_spy_n}, 60 mo", _rcb60, BRAND_INDIGO, 1.7, "dash")],
                                           height=HL_HEIGHT, yfmt=".2f", ref=1.0, yrange=[0, 5], tickfmt="~g")),
                             ("hl_cagr", "hl-cagr", "Rolling 36-month return",
                              "The annual growth rate over each trailing three years.",
                              ae_now(f"Now {_ae_pct(_last(_rg_s))}") + ae_tag(f"{_spy_n} {_ae_pct(_last(_rg_b))}")
-                             + (ae_tag(f"{DS_COLUMN} {_ae_pct(_last(_hd['rg']))}") if _hdn else ""),
+                             + (ae_tag(f"{_ds_w['Name']} {_ae_pct(_last(_hd['rg']))}{_hd_when(_last(_hd['rg']))}") if _hdn else ""),
                              ae_fig_lines([("Strategy", _rg_s, BRAND_PURPLE, 2.2, None)]
-                                          + _dsl(DS_COLUMN, "rg")
+                                          + _dsl(_ds_w["Name"], "rg")
                                           + [(_spy_n, _rg_b, BRAND_INDIGO, 1.7, "dash")], height=HL_HEIGHT, yfmt=".0%")),
                             ("hl_hit", "hl-hit", "Rolling hit rate",
                              "The share of positive months in each trailing three years. The dotted line is 50%.",
                              ae_now(f"Now {_last(_hr_s):.0%}") + ae_tag(f"{_spy_n} {_last(_hr_b):.0%}")
-                             + (ae_tag(f"{DS_COLUMN} {_last(_hd['hr']):.0%}") if _hdn and np.isfinite(_last(_hd["hr"])) else ""),
+                             + (ae_tag(f"{_ds_w['Name']} {_last(_hd['hr']):.0%}{_hd_at}") if _hdn and np.isfinite(_last(_hd["hr"])) else ""),
                              ae_fig_lines([("Strategy", _hr_s, BRAND_PURPLE, 2.2, None)]
-                                          + _dsl(DS_COLUMN, "hr")
+                                          + _dsl(_ds_w["Name"], "hr")
                                           + [(_spy_n, _hr_b, BRAND_INDIGO, 1.7, "dash")],
                                           height=HL_HEIGHT, yfmt=".0%", ref=0.5, yrange=[0.3, 1.0])),
                             ("hl_uw", "hl-uw", "Time underwater",
                              "Months since the last month-end high. The depth of each drawdown is on Returns and Drawdowns.",
                              ae_now(f"Longest {int(_uw_s.max())} months") + ae_tag(f"{_spy_n} longest {int(_uw_b.max())} months")
-                             + (ae_tag(f"{DS_COLUMN} longest {int(_hd['uw'].max())} months") if _hdn else ""),
-                             ae_fig_underwater(_uw_s, _uw_b, lev_tag, uw_ds=_hd["uw"] if _hdn else None, height=HL_HEIGHT)),
+                             + (ae_tag(f"{_ds_w['Name']} longest {int(_hd['uw'].max())} months") if _hdn else ""),
+                             ae_fig_underwater(_uw_s, _uw_b, lev_tag, uw_ds=_hd["uw"] if _hdn else None, height=HL_HEIGHT,
+                                               uw_name=_ds_w["Name"])),
                             ("hl_excess", "hl-excess", "Rolling 36-month excess return",
                              f"The strategy's 36-month return minus the {_spy_n}'s. Green when ahead.",
                              (ae_now(ae_neg(f"Now {_last(_ex) * 100:+.1f} pts")) + ae_tag(f"Ahead in {(_ex > 0).mean():.0%} of windows")
                               if len(_ex) else "")
-                             + (ae_tag(ae_neg(f"{DS_COLUMN} {_last(_hd['ex']) * 100:+.1f} pts"))
+                             + (ae_tag(ae_neg(f"{_ds_w['Name']} {_last(_hd['ex']) * 100:+.1f} pts{_hd_at}"))
                                 if _hdn and len(_hd["ex"]) else ""),
                              ae_fig_lines([("Strategy minus " + _spy_n, _ex, AE_INK, 1.3, None)]
-                                          + _dsl(f"{DS_COLUMN} minus S&P 500", "ex"), height=HL_HEIGHT, yfmt=".0%",
+                                          + _dsl(f"{_ds_w['Name']} minus S&P 500", "ex"), height=HL_HEIGHT, yfmt=".0%",
                                           fills=[(_ex.clip(lower=0), "rgba(31,138,76,0.22)"), (_ex.clip(upper=0), "rgba(184,67,47,0.22)")])),
                         ]
                         # One chart per row, 420 px tall (Tyler, November 29, 2026; they were two per row at 300 px).
                         if _hdn:
                             ae_md(ae_h3("Rolling health charts",
-                                        "This run's rolling figures, with the default settings as a light purple dashed "
+                                        f"This run's rolling figures, with {_ds_w['the']} as a light purple dashed "
                                         "line." + _ds_note))
                         for _key, _anchor, _title, _how, _chips, _fig in _cards:
                             hl_bear_bands(_fig, _hl_bears_in)
                             _hl_card(_key, _anchor, _title,
-                                     ae_esc(_how + (" The dashed default settings line is over the plain S&P 500, since the "
-                                                    "default settings are never levered."
-                                                    if _hdn and lev_tag and _key == "hl_excess" else "")),
+                                     ae_esc(_how + (ds_excess_note(bool(lev_tag), _ds_w)
+                                                    if _hdn and _key == "hl_excess" else "")),
                                      _chips, _fig)
                         # Leverage timeline (only shown when dynamic leverage is on)
                         _lev_fig, _lev_title = ae_fig_leverage(trade_df, leverage_params_ui)
@@ -10890,7 +11206,7 @@ if run_button:
                             # on the default run, then the Overview's card again with both averages.
                             if _ov_ds is not None and ds_state.get("cmp"):
                                 _ds_near = None
-                                if _rc_A is not None and ds_state["cmp"]["same"]:
+                                if _rc_A is not None and ds_state["cmp"]["same"] and not ds_state.get("pin"):
                                     _ds_bar = st.progress(0.0, text="Default settings: looking for saved nearby runs")
                                     try:
                                         _ds_near = ds_nearby(
