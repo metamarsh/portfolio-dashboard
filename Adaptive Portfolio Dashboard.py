@@ -4850,7 +4850,7 @@ def cmp_load(ticker, daily_prices, start_date_str):
 
 
 # ---- The default run on the charts (November 29, 2026) ----
-# With "Compare with the default settings" ticked and a changed setting, the Growth of $10,000, Drawdowns,
+# With "Compare with the default settings or a pinned run" ticked and a changed setting, the Growth of $10,000, Drawdowns,
 # Drawdowns in context and Annual returns charts add the default run (ds_chart_run): the run the Performance
 # Summary's Default settings column shows, in that column's swatch color, BRAND_PURPLE_FADE, a lighter shade of
 # the strategy's indigo, dashed (AE_DS_DASH) on the two line charts. Its figures and its worst-point label use
@@ -7572,7 +7572,7 @@ def rc_show_panel(daily_prices, monthly_prices, params, results_df, daily_equity
 # day a month closes it is run fresh each time; see ds_month_closing). A run
 # that is itself on the default settings is saved the same way. Nothing here
 # changes the run's own results, trade log, results log or Reality Check,
-# and unticking "Compare with the default settings" in the sidebar switches
+# and unticking "Compare with the default settings or a pinned run" in the sidebar switches
 # all of it off.
 #
 # November 29, 2026: the default run's table carries the equity seat
@@ -8541,9 +8541,11 @@ st.sidebar.title("Backtest Parameters")
 # the same run, so the button's place does not change what a run uses.
 run_button = st.sidebar.button("Run Backtest", type="primary", width="stretch")
 # Default settings comparison (added November 20, 2026; see the section above
-# the sidebar). Ticked at startup. Unticked, none of it runs or shows.
+# the sidebar). Ticked at startup. Unticked, none of it runs or shows. Its
+# label names the pinned run too since November 30, 2026 (Phase 2's menu
+# below is switched on and off by it).
 ds_on = st.sidebar.checkbox(
-    "Compare with the default settings",
+    "Compare with the default settings or a pinned run",
     value=True,
     key="ds_on",
     help=(
@@ -8552,9 +8554,13 @@ ds_on = st.sidebar.checkbox(
         "side with the change in each figure. The Growth, Drawdowns, "
         "Drawdowns in context and Annual returns charts add the default run "
         "in a lighter indigo. The default run takes a few "
-        "seconds the first time for a period and is saved after that. With "
-        "the Reality Check on, the two runs' nearby settings are compared "
-        "too (about 27 more backtests the first time, saved after that)."
+        "seconds the first time for a period and is saved after that. To "
+        "compare with an earlier run instead, pick it under Compare with "
+        "below: it takes the default run's place everywhere, as the Pinned "
+        "run, and nothing is run again for it. With the Reality Check on, "
+        "the two runs' nearby settings are compared too, for the default "
+        "settings only (about 27 more backtests the first time, saved after "
+        "that)."
     ),
 )
 # A pinned run in place of the default settings (November 29, 2026, Phase 2; see "a pinned run in place of the
