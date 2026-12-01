@@ -6304,8 +6304,7 @@ def ae_score_bar(v, maxabs):
 # trade is made, and any of the 21 can be picked in the sidebar (November 17,
 # 2026). Trade days other than the sidebar's original two run on the engine's own
 # calendar: earlier months at their month-end closes, the current month at the
-# signal close. A second basket can be run beside the run's own (Basket B, below;
-# opt-in). Finished runs are saved in reality_check_cache\ under the settings and
+# signal close. Finished runs are saved in reality_check_cache\ under the settings and
 # a fingerprint of the prices, so a backtest that has run once is not run
 # again until the prices behind it change.
 #
@@ -7214,129 +7213,19 @@ def rc_compare(prev, now):
             "near": f"{_rc_f2(prev['near'])} \u2192 {_rc_f2(now['near'])}", "near_pill": delta(dN)}
 
 
-# ---- a second basket (added November 17, 2026) ------------------------------
-# Opt-in, in the sidebar's Reality Check section. The same lookbacks and trade
-# days run on "Basket B", the run's basket with funds left out and/or added, and
-# the panel shows how many of the paired runs each basket wins. A quick screen,
-# not the 90% odds test: it counts runs and averages Sortino, and says nothing
-# about how likely a gap is to be luck.
-
-RC_CMP_WIN_SHARE = (3, 4)   # a basket must win at least 3 of every 4 paired runs ...
-RC_CMP_FLOOR = 0.5          # ... and average RC_MILD higher than the other (its average, at least this)
-RC_CMP_TIE = 0.005          # a Sortino gap smaller than this is a tie
-
-
-def rc_make_basket_b(fixed, equity, equity_top_n, leave_out=(), add=(), add_to="fixed"):
-    """Basket B: the run's fixed basket and equity list with funds left out, then funds added.
-
-    add_to is "fixed" or "equity"; a fund added to one list leaves the other. The equity count is lowered to
-    the equity funds left, since run_backtest picks no equity at all when fewer are eligible than it is asked
-    for. Returns a dict: fixed, equity, equity_top_n, left_out, added, add_to, capped (the run's count, when it
-    was lowered, else None) and same (True when Basket B trades the run's own funds).
-    """
-    out = list(dict.fromkeys(leave_out))
-    fixed_b = [t for t in fixed if t not in out]
-    equity_b = [t for t in equity if t not in out]
-    added = list(dict.fromkeys(t for t in add if t))
-    for t in added:
-        mine, other = (equity_b, fixed_b) if add_to == "equity" else (fixed_b, equity_b)
-        if t in other:
-            other.remove(t)
-        if t not in mine:
-            mine.append(t)
-    n0 = int(equity_top_n)
-    top_b = min(n0, len(equity_b))
-    same = set(fixed_b) == set(fixed) and (n0 == 0 or (set(equity_b) == set(equity) and top_b == n0))
-    return {"fixed": fixed_b, "equity": equity_b, "equity_top_n": top_b, "left_out": out, "added": added,
-            "add_to": add_to, "capped": n0 if (n0 > 0 and top_b < n0) else None, "same": same}
-
-
-def rc_basket_b_funds(b):
-    """The funds Basket B can trade: its fixed basket, and its equity list while equity picks are on."""
-    return list(b["fixed"]) + (list(b["equity"]) if b["equity_top_n"] > 0 else [])
-
-
-def rc_basket_b_text(b):
-    """Basket B in words: "your basket without HGER, plus VNQ in the fixed basket"."""
-    parts = []
-    if b["left_out"]:
-        parts.append("without " + ", ".join(b["left_out"]))
-    if b["added"]:
-        parts.append("plus " + ", ".join(b["added"])
-                     + (" in the equity list" if b["add_to"] == "equity" else " in the fixed basket"))
-    return "your basket" + ((" " + ", ".join(parts)) if parts else "")
-
-
-def rc_basket_b_params(params, b):
-    """The run's params with Basket B's funds in place; costs, leverage, G1 and the rest are the run's own."""
-    p = dict(params)
-    p.update(fixed_tickers=list(b["fixed"]), equity_tickers=list(b["equity"]), equity_top_n=int(b["equity_top_n"]))
-    return p
-
-
-def rc_basket_b_issues(daily_prices, params, b):
-    """Basket B's funds that the run's basket does not already cover and that lack the history the run needs,
-    as (fund, sentence) pairs. The cutoff is the main run's data check: the start month less the longest
-    lookback and one more month. A fund that may join late (JOIN_WHEN_AVAILABLE) is allowed in the fixed basket,
-    and one in JOIN_WHEN_AVAILABLE_EQUITY in the equity basket while Basket B's other equity funds can fill its
-    equity picks (as in the main run's data check)."""
-    try:
-        y, m = (int(x) for x in str(params["backtest_start"]).split("-")[:2])
-        longest = max(int(x) for x in params["main_lookbacks"])
-        required_by = pd.Timestamp(year=y, month=m, day=1) - pd.DateOffset(months=longest + 1)
-    except (ValueError, TypeError, KeyError):
-        required_by = pd.Timestamp("2012-01-01")
-    covered = set(params.get("fixed_tickers", []))
-    if int(params.get("equity_top_n", 0)) > 0:
-        covered |= set(params.get("equity_tickers", []))
-    issues = []
-    eq_on_time = 0
-    for t in b["equity"]:
-        fv = daily_prices[t].dropna().index.min() if t in daily_prices.columns else None
-        if fv is not None and not pd.isna(fv) and fv <= required_by:
-            eq_on_time += 1
-    eq_late_ok = int(b["equity_top_n"]) > 0 and eq_on_time >= int(b["equity_top_n"])
-    for t in rc_basket_b_funds(b):
-        first = daily_prices[t].dropna().index.min() if t in daily_prices.columns else None
-        # A fund the run's own basket covers passed the run's data check, unless it is a late equity
-        # fund that Basket B, with a fund left out, can no longer cover for.
-        stranded = (first is not None and not pd.isna(first) and first > required_by
-                    and t in b["equity"] and t not in b["fixed"] and not eq_late_ok)
-        if t in covered and not stranded:
-            continue
-        if first is None or pd.isna(first):
-            issues.append((t, f"{t} has no prices in the data."))
-        elif first > required_by and not (t in JOIN_WHEN_AVAILABLE and t in b["fixed"]) and not (
-                t in JOIN_WHEN_AVAILABLE_EQUITY and t in b["equity"] and t not in b["fixed"] and eq_late_ok):
-            issues.append((t, f"{t} has prices only from {first:%B %d, %Y}, and this run needs them by "
-                              f"{required_by:%B %Y}."))
-    return issues
-
-
-def rc_basket_b_calendar_clashes(daily_prices, extra):
-    """Basket B's own funds (extra) that would change the run's trading calendar if they sat in the price table.
-
-    A fund that printed a close on a weekday none of the run's funds traded (a fund on another country's
-    exchange, say) adds that day, and the main run's trade days would move with it. Returns those funds; the
-    list is empty in the usual case, a US-listed fund.
-    """
-    extra = [c for c in dict.fromkeys(extra) if c in daily_prices.columns]
-    if not extra:
-        return []
-    rest = daily_prices.drop(columns=extra)
-    if rest.shape[1] == 0:
-        return []
-    base = market_trading_dates(rest)
-    return [c for c in extra if not market_trading_dates(rest.join(daily_prices[[c]])).equals(base)]
+# ---- runs on other settings (rc_compute_other) ----------------------------
+# The default settings comparison runs its nearby settings through rc_compute_other. It was written on
+# November 17, 2026 for the Reality Check's second basket (Basket B), which was removed at Tyler's request
+# on November 30, 2026: the comparison with the default settings or a pinned run had taken its place.
 
 
 def rc_compute_other(daily_prices, monthly_prices, params_b, specs, rf_monthly, cache=None, progress=None,
                      parallel=True):
-    """Run (or reuse) the specs on another basket (params_b), as rc_compute does for the run's own.
+    """Run (or reuse) the specs on other settings (params_b), as rc_compute does for the run's own.
 
     Returns (runs, stats): runs maps a spec to its entry; stats counts the runs needed, reused and run now.
-    Basket B's saved runs sit in the same cache, under a key that holds its own funds, so the run's own saved
-    runs are untouched and a Basket B backtest that has run once is not run again.
+    Their saved runs sit in the same cache, under a key that holds their own settings, so the run's own saved
+    runs are untouched and a backtest that has run once is not run again.
     """
     t0 = _rc_time.time()
     base = rc_base_key(params_b, rc_fingerprint(daily_prices, params_b, rc_price_cut(daily_prices, params_b)))
@@ -7380,111 +7269,6 @@ def rc_compute_other(daily_prices, monthly_prices, params_b, specs, rf_monthly, 
     stats = {"need": len(specs), "fresh": len(todo), "reused": len(specs) - len(todo),
              "secs": _rc_time.time() - t0, "base": base, "workers": used_workers}
     return runs, stats
-
-
-def rc_compare_baskets(specs, runs_a, runs_b, mild=RC_MILD):
-    """Basket B against the run's basket over the runs both finished: the wins each way, the average Sortino
-    of each, and a verdict ("b", "a" or "close"). None when no run finished on both.
-
-    A basket is ahead only when it wins at least 3 of every 4 paired runs and its average Sortino is at least
-    `mild` higher than the other's (the other's average, but at least RC_CMP_FLOOR, so a near-zero average
-    does not make a tiny gap look large).
-    """
-    pairs = []
-    for s in specs:
-        ea, eb = runs_a.get(s), runs_b.get(s)
-        if ea is None or eb is None:
-            continue
-        if np.isfinite(ea["S"]) and np.isfinite(eb["S"]):
-            pairs.append((float(ea["S"]), float(eb["S"])))
-    n = len(pairs)
-    if n == 0:
-        return None
-    a_avg = float(np.mean([a for a, _b in pairs]))
-    b_avg = float(np.mean([b for _a, b in pairs]))
-    a_wins = sum(1 for a, b in pairs if a - b > RC_CMP_TIE)
-    b_wins = sum(1 for a, b in pairs if b - a > RC_CMP_TIE)
-    num, den = RC_CMP_WIN_SHARE
-    gap = b_avg - a_avg
-    b_ahead = b_wins * den >= n * num and gap >= mild * max(abs(a_avg), RC_CMP_FLOOR)
-    a_ahead = a_wins * den >= n * num and -gap >= mild * max(abs(b_avg), RC_CMP_FLOOR)
-    return {"n": n, "a_avg": a_avg, "b_avg": b_avg, "gap": gap, "a_wins": a_wins, "b_wins": b_wins,
-            "ties": n - a_wins - b_wins, "verdict": "b" if b_ahead else ("a" if a_ahead else "close")}
-
-
-def rc_basket_card(daily_prices, monthly_prices, params, plan, runs_a, rf_monthly, mode, cache, b,
-                   progress=None, mild=RC_MILD, parallel=True):
-    """The Basket comparison card (an axis card's keys), its chip for the Testing bar, and Basket B's run counts.
-
-    Basket B runs the specs the run's own check reads for the lookback cells and trade days around the run's
-    (the Quick check's runs, or the Full check's), through the same saved-run cache and worker pool. When it
-    cannot run (the same funds as the run's, no funds, a fund without enough history, or a fund the price
-    download could not supply) the card is a note that says why, and the counts are None.
-    """
-    desc = rc_basket_b_text(b)
-    chip = f"Compared with Basket B: {desc}"
-
-    def note(tone, pill_text, text, stats=None):
-        card = {"title": "Basket comparison", "pill": rc_pill(tone, tone if tone != "bad" else "bad", pill_text),
-                "text": text, "caption": "", "bars": []}
-        return card, chip, stats
-
-    if b.get("error"):
-        return note("warn", "Not run", "Basket B was not run. " + str(b["error"]))
-    if b["same"]:
-        return note("neutral", "Same basket",
-                    "Basket B has the same funds as your basket, so there is nothing to compare. Leave a fund "
-                    "out or add one in the sidebar, under Reality Check.")
-    if not rc_basket_b_funds(b):
-        return note("warn", "Not run", "Basket B was not run, because it has no funds left.")
-    issues = rc_basket_b_issues(daily_prices, params, b)
-    if issues:
-        return note("warn", "Not run",
-                    "Basket B was not run. " + " ".join(s for _t, s in issues)
-                    + " Choose a later start date or a fund with a longer history, or give the fund a "
-                      "backfill under Backfill Rules in the sidebar.")
-    specs = list(dict.fromkeys(plan["wide"] if mode == "full" else plan["block"]))
-    runs_b, stats = rc_compute_other(daily_prices, monthly_prices, rc_basket_b_params(params, b), specs,
-                                     rf_monthly, cache=cache, progress=progress, parallel=parallel)
-    cmp = rc_compare_baskets(specs, runs_a, runs_b, mild)
-    if cmp is None:
-        return note("warn", "Not run", "Basket B's backtests did not finish, so there is no comparison.", stats)
-    mp = int(round(mild * 100))
-    n, a_avg, b_avg = cmp["n"], cmp["a_avg"], cmp["b_avg"]
-    head = f"Basket B wins {cmp['b_wins']} of {n} paired runs and your basket wins {cmp['a_wins']}"
-    head += (f", with {cmp['ties']} tied." if cmp["ties"] else ".")
-    avgs = (f"Averaged over the {n} runs, Basket B scores {_rc_f2(b_avg)} and your basket {_rc_f2(a_avg)} "
-            f"({_rc_signed(cmp['gap'])} for Basket B).")
-    if cmp["verdict"] == "b":
-        pill = rc_pill("good", "up", "Basket B is better")
-        verdict = (f"Basket B is ahead on both counts: it wins at least 3 of every 4 runs and averages at "
-                   f"least {mp}% higher.")
-    elif cmp["verdict"] == "a":
-        pill = rc_pill("bad", "down", "Basket B is worse")
-        verdict = (f"Your basket is ahead on both counts: it wins at least 3 of every 4 runs and averages at "
-                   f"least {mp}% higher.")
-    else:
-        pill = rc_pill("warn", "warn", "No clear difference")
-        verdict = (f"Neither basket is ahead on both counts (winning at least 3 of every 4 runs and averaging "
-                   f"at least {mp}% higher), so treat them as close.")
-    text = f"{head} {avgs} {verdict} This is a quick screen, not the 90% odds test."
-    if b["capped"]:
-        if b["equity_top_n"] > 0:
-            text += (f" Basket B picks {b['equity_top_n']} equity fund{'s' if b['equity_top_n'] != 1 else ''} "
-                     f"instead of {b['capped']}, since that is all its equity list has left.")
-        else:
-            text += " Basket B picks no equity funds, since its equity list is empty."
-    vmax = max(a_avg, b_avg, 0.0) or 1.0
-
-    def width(v):
-        return int(round(max(v, 0.0) / vmax * 100))
-
-    card = {"title": "Basket comparison", "pill": pill, "text": text,
-            "caption": (f"Average Sortino across the {n} paired runs. Basket B used {stats['need']} backtests: "
-                        f"{stats['reused']} reused from saved results, {stats['fresh']} run just now."),
-            "bars": [{"name": "Your basket", "sub": "", "v": _rc_f2(a_avg), "w": width(a_avg), "cur": True},
-                     {"name": "Basket B", "sub": desc, "v": _rc_f2(b_avg), "w": width(b_avg), "cur": False}]}
-    return card, chip, stats
 
 
 # ---- drawing the panel ------------------------------------------------------
@@ -7569,8 +7353,6 @@ def rc_render_html(A, settings, stats, cmp=None, through=""):
                  f"\u00b7 {stats['fresh']} run just now{secs}")
     h.append('<div class="rc-bar-top"><span class="rc-strong">Testing</span>')
     h.append("".join(f'<span class="rc-chip">{esc(k)} {esc(v)}</span>' for k, v in settings.items()))
-    if A.get("chip_b"):
-        h.append(f'<span class="rc-chip">{esc(A["chip_b"])}</span>')
     if through:
         h.append(f'<span class="rc-muted">{esc(through)}</span>')
     h.append(f'<span class="rc-muted" style="margin-left:auto">{esc(runs_text)}</span></div>')
@@ -7677,7 +7459,7 @@ def rc_render_html(A, settings, stats, cmp=None, through=""):
 
 
 def rc_show_panel(daily_prices, monthly_prices, params, results_df, daily_equity, strat_metrics, mode, extras=(),
-                  basket_b=None, through=""):
+                  through=""):
     """Run the check and draw the Reality Check section (called from the results page). through: where the
     run's results end, for the top bar (ae_results_through)."""
     ae_md(ae_head(
@@ -7711,31 +7493,6 @@ def rc_show_panel(daily_prices, monthly_prices, params, results_df, daily_equity
 
     tested = (metric("Sortino Ratio"), metric("CAGR"), metric("Max Drawdown (Daily)"))
     A = rc_analyze(params, plan, runs, tested, rf_monthly)
-    if basket_b is not None:
-        # Basket B (opt-in; November 17, 2026): its card goes last, its chip into the Testing bar.
-        bar_b = st.progress(0.0, text="Reality Check: Basket B, looking for saved runs")
-
-        def progress_b(i, n):
-            bar_b.progress(min(1.0, i / max(n, 1)), text=f"Reality Check: Basket B, {i} of {n} backtests done")
-
-        try:
-            card_b, chip_b, stats_b = rc_basket_card(daily_prices, monthly_prices, params, plan, runs, rf_monthly,
-                                                     mode, cache, basket_b, progress=progress_b)
-            if stats_b and stats_b["fresh"]:
-                rc_cache_save(cache)
-            # The kept run (November 30, 2026): Basket B's counts as its first drawing gave them.
-            _ae_memo = st.session_state.get("ae_kept_memo")
-            if _ae_memo is not None and isinstance(card_b, dict):
-                if globals().get("_ae_redraw") and "rc_b_caption" in _ae_memo:
-                    card_b["caption"] = _ae_memo["rc_b_caption"]
-                else:
-                    _ae_memo["rc_b_caption"] = card_b.get("caption")
-            A["axes"].append(card_b)
-            A["chip_b"] = chip_b
-        except Exception as _b_exc:
-            st.warning(f"The Basket B comparison could not run: {_b_exc}")
-        finally:
-            bar_b.empty()
     settings = rc_settings_line(params)
     now = {"context": stats["base"], "settings": settings, "tested": A["tested_S"], "near": A["near_S"]}
     cmp = None
@@ -8790,7 +8547,7 @@ AE_RUN_SETTINGS = [
     ("Position sizing", ("sizing",)),
     ("Volatility window", ("vol_months",)),
     ("Trading cost", ("cost_per_side",)),
-    ("Reality Check", ("rc_mode", "rc_extras", "basket_b")),
+    ("Reality Check", ("rc_mode", "rc_extras")),
     ("Leverage", ("leverage_enabled", "leverage_params_ui")),
     ("G1 Cash Rule", ("g1_ui",)),
     ("Backtest Period", ("backtest_start", "backtest_end", "download_start", "_sensitivity_note", "_sensitivity_run")),
@@ -9192,19 +8949,6 @@ with st.sidebar.expander("Reality Check", expanded=True):
         "Also check the equity lookback", value=False, key="rc_eq",
         help="The equity lookbacks one month away on either leg. Adds about 3 backtests.",
     )
-    rc_cmp_on = st.checkbox(
-        "Compare with a second basket", value=False, key="rc_cmp",
-        help=(
-            "Runs the same lookbacks and trade days on a second basket, Basket B "
-            "(your basket with funds left out or added), and shows how many of "
-            "the paired runs each basket wins. Adds about 27 backtests to a "
-            "Quick check and about 189 to a Full check, the first time; they "
-            "are saved after that. A quick screen, not the 90% odds test."
-        ),
-    )
-    # Basket B's controls are drawn into this slot further down, below the
-    # Equity Sub-Selection section, once the run's own basket is known.
-    rc_cmp_slot = st.container()
     st.caption("Runs after each backtest. Saved results are reused until the prices behind them change.")
 rc_mode = RC_MODE_OPTIONS[rc_mode_label]
 rc_extras = tuple(x for x, on in (("topn", rc_check_topn), ("eq", rc_check_eq)) if on)
@@ -9760,37 +9504,6 @@ with st.sidebar.expander("Equity Sub-Selection", expanded=True):
     )
     equity_lookbacks, equity_lookback_weights = EQUITY_LOOKBACK_OPTIONS[equity_lookback_label]
 
-# ---- BASKET B (Reality Check; added November 17, 2026) ----
-# Its controls live in the Reality Check expander (rc_cmp_slot), which comes
-# above the Fixed Basket and Equity sections, so they are drawn here, where
-# the run's own basket is known. Off unless the checkbox is ticked.
-basket_b = None
-if rc_cmp_on:
-    with rc_cmp_slot:
-        if rc_mode == "off":
-            st.caption("The Reality Check is off, so there is nothing to compare. Choose Quick check or Full check above.")
-        else:
-            _b_run_funds = list(dict.fromkeys(
-                list(selected_fixed) + (list(selected_equity) if equity_top_n > 0 else [])))
-            if "rc_b_out" in st.session_state:
-                st.session_state["rc_b_out"] = [t for t in st.session_state["rc_b_out"] if t in _b_run_funds]
-            _b_out = st.multiselect(
-                "Funds to leave out of Basket B", options=_b_run_funds, key="rc_b_out",
-                help="Basket B is your basket without these funds.",
-            )
-            _b_add_text = st.text_input(
-                "Funds to add to Basket B (comma-separated)", value="", placeholder="e.g. SHY, UUP", key="rc_b_add",
-            )
-            _b_where_opts = ["Fixed basket"] + (["Equity list"] if equity_top_n > 0 else [])
-            if "rc_b_to" in st.session_state and st.session_state["rc_b_to"] not in _b_where_opts:
-                st.session_state["rc_b_to"] = _b_where_opts[0]
-            _b_where = st.radio("Add them to", options=_b_where_opts, key="rc_b_to", horizontal=True)
-            basket_b = rc_make_basket_b(
-                selected_fixed, selected_equity, equity_top_n, _b_out,
-                [t.strip().upper() for t in _b_add_text.split(",") if t.strip()],
-                "equity" if _b_where == "Equity list" else "fixed",
-            )
-
 # ---- BACKFILL ----
 st.sidebar.markdown("---")
 
@@ -10080,28 +9793,23 @@ if run_button or _ae_redraw:
             all_tickers_needed.extend(bf_chain)
         # Pass as tuple for cache hashability
         tickers_tuple = tuple(sorted(set(all_tickers_needed)))
-        # Basket B (Reality Check; November 17, 2026): its funds download with the
-        # run's. A fund Yahoo cannot supply leaves Basket B out, and the run goes on.
-        _b_extra = (tuple(sorted(set(rc_basket_b_funds(basket_b)) - set(tickers_tuple)))
-                    if basket_b is not None else ())
 
         # Default settings comparison (November 20, 2026): a default run's own tickers download with
         # the run's when the run's basket or Backfill Rules leave some of them out (a run that has
-        # them all downloads what it always did). The download is tried with everything, then without
-        # Basket B's funds, then without the default run's, then with the run's tickers alone, as
-        # before; whichever is left out says so on its card, and the run goes on.
+        # them all downloads what it always did). The download is tried with them, then with the run's
+        # tickers alone, as before; if they are left out the comparison card says so, and the run goes on.
         # With a run pinned (November 30, 2026) they are not downloaded: the pinned run is compared as it was
         # saved, and a run on the default settings, saved as the default run even with a pin, has them all.
         _ds_error = None
         _ds_extra = (tuple(sorted(set(ds_default_tickers()) - set(tickers_tuple)))
                      if ds_on and ds_pin_entry is None else ())
         _dl_sets = []
-        for _dl_b, _dl_d in ((_b_extra, _ds_extra), ((), _ds_extra), (_b_extra, ()), ((), ())):
-            _dl_set = tuple(sorted(set(tickers_tuple) | set(_dl_b) | set(_dl_d)))
-            if _dl_set not in [_s for _s, _sb, _sd in _dl_sets]:
-                _dl_sets.append((_dl_set, _dl_b, _dl_d))
+        for _dl_d in (_ds_extra, ()):
+            _dl_set = tuple(sorted(set(tickers_tuple) | set(_dl_d)))
+            if _dl_set not in [_s for _s, _sd in _dl_sets]:
+                _dl_sets.append((_dl_set, _dl_d))
         daily_prices, download_error, _dl_first_error = None, None, None
-        for _dl_set, _dl_b, _dl_d in _dl_sets:
+        for _dl_set, _dl_d in _dl_sets:
             try:
                 daily_prices = ae_keep(("prices", _dl_set, download_start),
                                        lambda: download_data(_dl_set, download_start, force_refresh=force_refresh),
@@ -10111,8 +9819,6 @@ if run_button or _ae_redraw:
                 _dl_first_error = _dl_first_error or str(exc)
                 continue
             download_error = None
-            if _b_extra and not _dl_b:
-                basket_b["error"] = _dl_first_error
             if _ds_extra and not _dl_d:
                 _ds_error, _ds_extra = f"Its prices could not be loaded. {_dl_first_error}", ()
             break
@@ -10134,17 +9840,6 @@ if run_button or _ae_redraw:
                     _ds_error = f"Its prices could not be prepared ({_ds_exc})."
             if _ds_extra:
                 daily_prices = daily_prices.drop(columns=[c for c in _ds_extra if c in daily_prices.columns])
-
-            # Basket B's own funds must not move the main run's trading calendar (a fund on another
-            # country's exchange would add days none of the run's funds traded). If one would, Basket B
-            # is left out, named on its card, and the price table is the run's alone, as it was before.
-            if _b_extra:
-                _clash = rc_basket_b_calendar_clashes(daily_prices, _b_extra)
-                if _clash:
-                    daily_prices = daily_prices.drop(columns=[c for c in _b_extra if c in daily_prices.columns])
-                    basket_b["error"] = (", ".join(_clash) + (" prints" if len(_clash) == 1 else " print")
-                                         + " closes on days none of your other funds trade, which would "
-                                           "change the trade days of your own run.")
 
             # Apply backfill rules
             backfill_info = []
@@ -11753,7 +11448,7 @@ if run_button or _ae_redraw:
                             _rc_A = None
                             try:
                                 _rc_A, _rc_stats = rc_show_panel(daily_prices, monthly_prices, params, results_df,
-                                                                 daily_equity, strat_metrics, rc_mode, rc_extras, basket_b,
+                                                                 daily_equity, strat_metrics, rc_mode, rc_extras,
                                                                  through=_res_text)
                                 _ov_tiles.markdown(_ae_tiles_html(_rc_A.get("tiles"), ""), unsafe_allow_html=True)
                             except Exception as _rc_exc:
