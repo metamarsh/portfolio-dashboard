@@ -5826,7 +5826,6 @@ HL_BLOCK = 60                               # five-year blocks, counted back fro
 HL_BLOCK_MIN = 24                           # a leftover shorter than this joins the oldest whole block
 HL_LEVEL = 0.0005                           # a yearly gap under 0.05 pts counts as level
 HL_LEVEL_BAR = 0.04                         # a level year's thin bar: this share of the largest gap (Nov 30, 2026)
-HL_SGAP_AXIS = 3.0                          # the Sortino gap's axis stops at 3 either way when it goes past
 
 
 def hl_bears(px, min_fall=HL_BEAR_MIN):
@@ -5921,6 +5920,31 @@ def hl_window(deq, first, last):
     if len(before):
         inside = pd.concat([before.iloc[-1:], inside])
     return inside if len(inside) > 1 else None
+
+
+def hl_fit_range(series, include=(), pad=0.06, spike=2.5):
+    """A y axis range that fits every line (Tyler, November 30, 2026: the fixed ranges cut lines off, as the
+    Sortino gap's +-3 did). It spans the lowest and highest values and the values in include (a reference line,
+    zero), with a little room. Only a lone spike, past the 2nd to 98th percentile spread by more than `spike`
+    times that spread, is left off, so one window with almost no losing months cannot flatten the rest.
+    Returns ([lo, hi], capped) or (None, False) when there is nothing to fit."""
+    vals = [np.asarray(pd.Series(s).astype(float).values) for s in series if s is not None and len(s)]
+    v = np.concatenate(vals) if vals else np.array([])
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return None, False
+    q_lo, q_hi = np.percentile(v, 2), np.percentile(v, 98)
+    room = max(q_hi - q_lo, 1e-9) * spike
+    lo, hi = float(v.min()), float(v.max())
+    capped = False
+    if hi > q_hi + room:
+        hi, capped = float(q_hi + room), True
+    if lo < q_lo - room:
+        lo, capped = float(q_lo - room), True
+    for x in include:
+        lo, hi = min(lo, x), max(hi, x)
+    gap = max(hi - lo, 1e-6) * pad
+    return [lo - gap, hi + gap], capped
 
 
 def hl_worst(eq):
@@ -11409,7 +11433,7 @@ if run_button or _ae_redraw:
                                      - compute_rolling_sortino(_hb, 36, _hd_rf)).dropna()
                             _sg24 = (compute_rolling_sortino(_ha, 24, rf_monthly)
                                      - compute_rolling_sortino(_hb, 24, _hd_rf)).dropna()
-                            _sg_big = max([float(s.abs().max()) for s in (_sg36, _sg24) if len(s)] or [0.0]) > HL_SGAP_AXIS
+                            _sg_rng, _sg_big = hl_fit_range([_sg36, _sg24], include=(0.0,))
                             _sg_main = _sg36 if len(_sg36) else _sg24      # under 36 months in common: the 24-month line
                             if len(_sg_main):
                                 _hl_card("hl_sgap", "hl-sgap", "Rolling Sortino gap",
@@ -11419,15 +11443,15 @@ if run_button or _ae_redraw:
                                                  f"This run's 24-month Sortino ratio minus {_hl_w['poss']}. Green when "
                                                  "this run is ahead, red when it is behind. The 36-month gap needs three years "
                                                  f"{_hl_both} have.")
-                                                + (f" A window with almost no losing months gives a very large Sortino, so the "
-                                                   f"axis stops at {HL_SGAP_AXIS:.0f} either way; hover shows the full value."
+                                                + (" A window with almost no losing months gives a very large Sortino, so the "
+                                                   "axis stops short of that spike; hover shows the full value."
                                                    if _sg_big else "")),
                                          ae_now(ae_neg(f"Now {_last(_sg_main):+.2f}"))
                                          + ae_tag(f"Ahead in {(_sg_main > 0).mean():.0%} of windows"),
                                          hl_fig_gap([("36 months", ("Sortino gap, 36 mo", _sg36), ("Sortino gap, 24 mo", _sg24))
                                                      if len(_sg36) else ("24 months", ("Sortino gap, 24 mo", _sg24), None)],
                                                     "+.2f", "+.1f", _hl_bears_in,
-                                                    [-HL_SGAP_AXIS, HL_SGAP_AXIS] if _sg_big else None))
+                                                    _sg_rng))
 
                             # 5. Rolling return gap
                             _rg12 = (compute_rolling_cagr(_ha, 12) - compute_rolling_cagr(_hb, 12)).dropna()
@@ -11449,6 +11473,12 @@ if run_button or _ae_redraw:
                             """The default run's dashed line for one of the six charts, or nothing."""
                             return [(_name, _hd[_k], BRAND_PURPLE_FADE, 2.2, AE_DS_DASH)] if _hdn else []
 
+                        # The Calmar and hit-rate axes fit their lines (November 30, 2026; they were fixed at 0 to 5 and
+                        # 30% to 100%, which cut off any run outside them).
+                        _rc_rng, _rc_cap = hl_fit_range([_rc60, _rc36, _rcb60] + ([_hd["rc60"]] if _hdn else []),
+                                                        include=(0.0, 1.0))
+                        _hr_rng, _hr_cap = hl_fit_range([_hr_s, _hr_b] + ([_hd["hr"]] if _hdn else []), include=(0.5,))
+
                         _cards = [
                             ("hl_sortino", "hl-sortino", "Rolling Sortino ratio",
                              "Above the dotted line at 1, the return has paid well for the losing months.",
@@ -11460,15 +11490,16 @@ if run_button or _ae_redraw:
                                           + [(f"{_spy_n}, 36 mo", _rb36, BRAND_INDIGO, 1.7, "dash")],
                                           height=HL_HEIGHT, yfmt=".2f", ref=1.0, tickfmt="~g")),
                             ("hl_calmar", "hl-calmar", "Rolling Calmar ratio",
-                             "Return over the worst daily drawdown in the window; 60 months sees a real drawdown more often. "
-                             "The axis stops at 5; hover shows the full value.",
+                             "Return over the worst daily drawdown in the window; 60 months sees a real drawdown more often."
+                             + (" A window with almost no drawdown gives a very large Calmar, so the axis stops short of "
+                                "that spike; hover shows the full value." if _rc_cap else ""),
                              ae_now(f"Now {_r2(_last(_rc60))}") + ae_tag(f"{_spy_n} {_r2(_last(_rcb60))}")
                              + (ae_tag(f"{_hl_w['Name']} {_r2(_last(_hd['rc60']))}{_hd_when(_last(_hd['rc60']))}") if _hdn else ""),
                              ae_fig_lines([("Strategy, 60 mo", _rc60, BRAND_PURPLE, 2.2, None),
                                            ("Strategy, 36 mo", _rc36, BRAND_PURPLE_FADE, 1.1, None)]
                                           + _dsl(f"{_hl_w['Name']}, 60 mo", "rc60")
                                           + [(f"{_spy_n}, 60 mo", _rcb60, BRAND_INDIGO, 1.7, "dash")],
-                                          height=HL_HEIGHT, yfmt=".2f", ref=1.0, yrange=[0, 5], tickfmt="~g")),
+                                          height=HL_HEIGHT, yfmt=".2f", ref=1.0, yrange=_rc_rng, tickfmt="~g")),
                             ("hl_cagr", "hl-cagr", "Rolling 36-month return",
                              "The annual growth rate over each trailing three years.",
                              ae_now(f"Now {_ae_pct(_last(_rg_s))}") + ae_tag(f"{_spy_n} {_ae_pct(_last(_rg_b))}")
@@ -11483,7 +11514,7 @@ if run_button or _ae_redraw:
                              ae_fig_lines([("Strategy", _hr_s, BRAND_PURPLE, 2.2, None)]
                                           + _dsl(_hl_w["Name"], "hr")
                                           + [(_spy_n, _hr_b, BRAND_INDIGO, 1.7, "dash")],
-                                          height=HL_HEIGHT, yfmt=".0%", ref=0.5, yrange=[0.3, 1.0])),
+                                          height=HL_HEIGHT, yfmt=".0%", ref=0.5, yrange=_hr_rng)),
                             ("hl_uw", "hl-uw", "Time underwater",
                              "Months since the last month-end high. The depth of each drawdown is on Returns and Drawdowns.",
                              ae_now(f"Longest {int(_uw_s.max())} months") + ae_tag(f"{_spy_n} longest {int(_uw_b.max())} months")
