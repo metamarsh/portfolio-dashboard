@@ -5360,7 +5360,14 @@ def ddc_live(basis="daily"):
     if basis == "month":
         s = s.groupby(s.index.to_period("M")).tail(1)
     top = s.cummax().iloc[-1]
-    return float((s.iloc[-1] / top - 1.0) * 100.0), s[s >= top].index[-1], last
+    peak = s[s >= top].index[-1]
+    # The current drawdown's depth is the fall from the high to its lowest close since, as the backtest's bars are
+    # measured, not today's distance below the high, which nets off the bounce from the low (Tyler, November 30,
+    # 2026). Returns (depth at the low in %, high date, low date, last date, depth now in %).
+    since = s[s.index >= peak]
+    low = since.idxmin()
+    return (float((since.min() / top - 1.0) * 100.0), peak, low, last,
+            float((s.iloc[-1] / top - 1.0) * 100.0))
 
 
 def ddc_month_ends(s):
@@ -5524,16 +5531,22 @@ def _ddc_build(daily_equity, balanced_data, spy_daily_equity, cal, period_start,
                                      if db < -0.0005 else f"<b>{dw['Name']}</b><br>Not below its high over these dates"))
             top.append(row)
     if live is not None:
-        depth, peak, last = live
-        mag = max(0.0, -depth)
+        depth, peak, low, last, now = live
+        mag, mag_now = max(0.0, -depth), max(0.0, -now)
+        if mag < 0.005:
+            sub = "at a new high"
+        else:
+            span = (f"{peak:%b %Y} to {low:%b %Y}" if month
+                    else (f"{peak:%b} {peak.day} to {low:%b} {low.day}, {low.year}" if peak.year == low.year
+                          else f"{ddc_day(peak)} to {ddc_day(low)}"))
+            sub = span + ("; at its low now" if mag_now >= mag - 0.005 else ae_neg(f"; now -{mag_now:.1f}%"))
         top.append(dict(mag=mag, color=BRAND_PURPLE, now=True, text=f"<b>{ae_neg(f'-{mag:.1f}%')}</b>",
-                        label=ddc_row_label("Live account now", "at a new high" if mag < 0.005
-                                            else (f"from the {peak:%b %Y} month-end high" if month
-                                                  else f"from the {ddc_day(peak)} high"), live=True),
-                        hover=(f"<b>Live account now</b> (Fidelity reconstruction"
+                        label=ddc_row_label("Live account, this drawdown", sub, live=True),
+                        hover=(f"<b>Live account</b> (Fidelity reconstruction"
                                + (", month-end values, the latest month to its latest close" if month else "")
-                               + f")<br>High {ddc_day(peak)}<br>"
-                               f"Close {ddc_day(last)}<br>Depth {ae_neg(f'-{mag:.2f}%')}")))
+                               + f")<br>High {ddc_day(peak)}, low {ddc_day(low)}<br>"
+                               f"Depth at the low {ae_neg(f'-{mag:.2f}%')}<br>"
+                               f"Close {ddc_day(last)}: {ae_neg(f'-{mag_now:.2f}%')} below the high")))
     if not top:
         top.append(dict(mag=0.0, color=DDC_BACKTEST, text="", label=ddc_row_label("None", "no drawdown of 10% or more"),
                         hover="No drawdown of 10% or more" + (" in either run" if ds_e is not None else "")))
@@ -5654,11 +5667,11 @@ def _ddc_build(daily_equity, balanced_data, spy_daily_equity, cal, period_start,
 
     on_what = "month-end values" if month else "daily closes"
     title_top = (f"Every drawdown of 10% or more on {on_what}, {start:%b %Y} to {end:%b %Y}"
-                 + (", and the live account now" if live is not None else ""))
+                 + (", and the live account's current drawdown" if live is not None else ""))
     title_bottom = "Worst drawdown over the same period: the strategy and the market"
     if ds_e is not None:
         title_top = (f"Every drawdown of 10% or more in either run, on {on_what}, {start:%b %Y} to {end:%b %Y}"
-                     + (", and the live account now" if live is not None else ""))
+                     + (", and the live account's current drawdown" if live is not None else ""))
         title_bottom = "Worst drawdown over the same period: both runs and the market"
     for y, text, lift in ((fig.layout.yaxis.domain[1], title_top, 14 + key_h + btn_h),
                           (fig.layout.yaxis2.domain[1], title_bottom, 14)):
@@ -5711,10 +5724,11 @@ def _ddc_build(daily_equity, balanced_data, spy_daily_equity, cal, period_start,
             said += " " + ds["note"]
         parts.append(said)
     if live is not None and big:
-        mag = max(0.0, -live[0])
+        mag, mag_now = max(0.0, -live[0]), max(0.0, -live[4])
         deeper = sum(1 for x in big if -x[3] * 100.0 > mag)
-        parts.append(f"The live account is {mag:.1f}% below its {ddc_day(live[1])} high (Fidelity reconstruction, "
-                     f"through {ddc_day(live[2])}); {deeper} of this backtest's {len(big)} went deeper.")
+        parts.append(f"The live account's current drawdown fell {mag:.1f}% from its {ddc_day(live[1])} high to its "
+                     f"{ddc_day(live[2])} low, and it is {mag_now:.1f}% below that high now (Fidelity reconstruction, "
+                     f"through {ddc_day(live[3])}); {deeper} of this backtest's {len(big)} went deeper.")
     if band_note:
         parts.append(band_note)
     return fig, ae_esc(" ".join(parts))
