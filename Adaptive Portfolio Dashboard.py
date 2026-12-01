@@ -246,6 +246,13 @@ st.markdown("""
     .ae-tbl td.ae-strat { color: #1C1B19; font-weight: 600; }
     .ae-tbl tr.ae-bold td.ae-strat { color: #4B3F8F; font-weight: 700; }
     .ae-tbl .ae-date { display: block; font-size: 11.5px; font-weight: 400; color: #6B6B7B; margin-top: 2px; }
+    /* Drawdowns in context: its Daily and Month-end views differ in height, and Streamlit fixes the box at the first
+       view's, so the box follows the chart instead (November 30, 2026) */
+    .st-key-ae_drawdown_context { flex: 0 0 auto !important; height: auto !important; }
+    .st-key-ae_drawdown_context [data-testid="stFullScreenFrame"],
+    .st-key-ae_drawdown_context [data-testid="stPlotlyChart"] { height: auto !important; }
+    /* The better of this run and the default settings (or a pinned run) in the Performance Summary (Nov 30, 2026) */
+    .ae-tbl .ae-win, .ae-tbl tr.ae-bold td.ae-strat .ae-win { display: inline-block; padding: 1px 8px; margin-right: -8px; border-radius: 999px; background: #DDF3E4; color: #0F6B3A; }
     .ae-tbl .ae-sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 7px; vertical-align: -1px; }
     .ae-tbl .ae-asset { font-weight: 700; color: #1C1B19; }
     .ae-tbl td:first-child { white-space: nowrap; }
@@ -3772,6 +3779,12 @@ def compute_metrics(monthly_returns, rf_monthly=None, daily_equity=None):
     peak = wealth.cummax()
     drawdown = (wealth - peak) / peak
     max_dd = drawdown.min()
+    # The month-end high and low of that drawdown, for the Performance Summary's dates (November 30, 2026).
+    if max_dd < 0:
+        mdd_trough_month = drawdown.idxmin()
+        mdd_peak_month = wealth.loc[:mdd_trough_month].idxmax()
+    else:
+        mdd_trough_month = mdd_peak_month = None
 
     calmar = cagr / abs(max_dd) if max_dd != 0 else 0.0
 
@@ -3834,6 +3847,15 @@ def compute_metrics(monthly_returns, rf_monthly=None, daily_equity=None):
     full_years = yearly[months_per_year >= 6]
     best_year = full_years.max() if len(full_years) > 0 else np.nan
     worst_year = full_years.min() if len(full_years) > 0 else np.nan
+    # Which year each was, as its first and last month in the data (a part year shows its months; November 30,
+    # 2026).
+    best_year_span = worst_year_span = None
+    if len(full_years) > 0:
+        def _year_span(ye):
+            m = r_copy.index[r_copy.index.year == pd.Timestamp(ye).year]
+            return (m[0], m[-1]) if len(m) else None
+        best_year_span = _year_span(full_years.idxmax())
+        worst_year_span = _year_span(full_years.idxmin())
 
     win_rate = (r > 0).sum() / len(r)
 
@@ -3848,6 +3870,9 @@ def compute_metrics(monthly_returns, rf_monthly=None, daily_equity=None):
         "Max Drawdown (Daily)": max_dd_daily,
         "DD Peak Date": peak_date,
         "DD Trough Date": trough_date,
+        "Max DD Span": (mdd_peak_month, mdd_trough_month) if mdd_trough_month is not None else None,
+        "Max DD Daily Span": ((peak_date, trough_date)
+                              if trough_date is not None and peak_date is not None and max_dd_daily < 0 else None),
         "Worst Day": worst_day,
         "Worst Day Date": worst_day_date,
         "Worst Week": worst_week,
@@ -3863,6 +3888,8 @@ def compute_metrics(monthly_returns, rf_monthly=None, daily_equity=None):
         "Martin Ratio": martin,
         "Best Year": best_year,
         "Worst Year": worst_year,
+        "Best Year Span": best_year_span,
+        "Worst Year Span": worst_year_span,
         "Win Rate (monthly)": win_rate,
         "Total Return": total_return,
         f"Growth of ${INITIAL_CAPITAL:,}": INITIAL_CAPITAL * (1 + total_return),
@@ -5318,21 +5345,98 @@ def ddc_band(sizing, leverage_on):
     return dict(lo=lo, hi=max(hi, DDC_BAND_TO), text=text), note
 
 
-def ddc_live():
+def ddc_live(basis="daily"):
     """The live account's decline from its high, from the Chart Dashboard's published series when it sits beside
-    this folder: (depth in %, peak date, last date), or None (as on the deployed copy)."""
+    this folder: (depth in %, peak date, last date), or None (as on the deployed copy). basis "month" (November 30,
+    2026): from month-end values, the latest month counted at its latest close; the peak date is then a month's
+    last day in the series."""
     try:
         s = pd.read_csv(DDC_LIVE_FILE, index_col=0, parse_dates=True)["value"].dropna()
     except Exception:
         return None
     if len(s) < 2:
         return None
+    last = s.index[-1]
+    if basis == "month":
+        s = s.groupby(s.index.to_period("M")).tail(1)
     top = s.cummax().iloc[-1]
-    return float((s.iloc[-1] / top - 1.0) * 100.0), s[s >= top].index[-1], s.index[-1]
+    return float((s.iloc[-1] / top - 1.0) * 100.0), s[s >= top].index[-1], last
+
+
+def ddc_month_ends(s):
+    """A daily value series as month-end values (each month's last close), led by its first close dated the month
+    before, so a fall in the first month counts: the month-end view of the drawdown ladder (November 30, 2026)."""
+    s = s.dropna()
+    if len(s) < 2:
+        return s
+    m = s.groupby(s.index.to_period("M")).last()
+    m.index = m.index.to_timestamp(how="end").normalize()
+    lead = pd.Series([s.iloc[0]], index=[m.index[0] - pd.offsets.MonthEnd(1)])
+    return pd.concat([lead, m])
+
+
+def ddc_label_px(rows, mob):
+    """Room the ladder's row labels need, in px: the longer of each label's two lines at its font size, by a
+    width per character a little over Inter's, so Firefox's wider text fits too (November 30, 2026: the lower
+    part's labels were cut off at the left)."""
+    import html as _html
+    import re as _re
+    need = 0.0
+    for r in rows:
+        lines = [_html.unescape(_re.sub(r"<[^>]+>", "", x)) for x in str(r.get("label", "")).split("<br>")]
+        for i, t in enumerate(lines[:2]):
+            size = (13 if mob else 15) if i == 0 else (11 if mob else 12)
+            need = max(need, len(t) * size * 0.56)
+    return int(np.ceil(need + (8 if mob else 12) + 10))
+
+
+DDC_BTN_H = 34            # px for the Daily / Month-end buttons, under the key (November 30, 2026)
 
 
 def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, period_start, lev_tag="",
-                            band=None, band_note="", live=None, ds=None):
+                            band=None, band_note="", live=None, ds=None, live_month=None):
+    """Drawdowns in context, on daily closes (the starting view) with a Month-end button that redraws it on
+    month-end values (Tyler, November 30, 2026: the chart sits under the Drawdowns chart's Daily and Month-end
+    views, and said neither). Both views are built by _ddc_build into one figure; Plotly's buttons swap the
+    traces and the layout, so nothing reruns. The fixed study's band is on daily closes, so the month-end view
+    leaves it off. live_month: ddc_live("month"). Returns (figure, the heading's sub-line as HTML)."""
+    fig_d, sub = _ddc_build(daily_equity, balanced_data, spy_daily_equity, cal, period_start, lev_tag, band,
+                            band_note, live, ds, "daily", buttons=True)
+    try:
+        fig_m, _sub_m = _ddc_build(daily_equity, balanced_data, spy_daily_equity, cal, period_start, lev_tag, None,
+                                   "", live_month, ds, "month", buttons=True)
+    except Exception:  # noqa: BLE001 - the daily view stands on its own
+        return fig_d, sub
+    n_d, n_m = len(fig_d.data), len(fig_m.data)
+    for t in fig_m.data:
+        t.visible = False
+        fig_d.add_trace(t)
+
+    def view(f):
+        lay = f.layout
+        out = {"height": lay.height, "margin": lay.margin.to_plotly_json(), "legend.y": lay.legend.y,
+               "annotations": [a.to_plotly_json() for a in lay.annotations],
+               "shapes": [s.to_plotly_json() for s in lay.shapes]}
+        for ax in ("yaxis", "yaxis2"):
+            a = lay[ax]
+            out.update({f"{ax}.domain": list(a.domain), f"{ax}.tickvals": list(a.tickvals),
+                        f"{ax}.ticktext": list(a.ticktext), f"{ax}.range": list(a.range)})
+        for ax in ("xaxis", "xaxis2"):
+            a = lay[ax]
+            out.update({f"{ax}.range": list(a.range), f"{ax}.tickvals": list(a.tickvals)})
+        out["xaxis2.ticktext"] = list(lay.xaxis2.ticktext)
+        return out
+
+    args = [[{"visible": [True] * n_d + [False] * n_m}, view(fig_d)],
+            [{"visible": [False] * n_d + [True] * n_m}, view(fig_m)]]
+    fig_d.update_layout(updatemenus=ae_buttons(["Daily", "Month-end"], args, y=1.0))
+    sub += ae_esc(" The Month-end button counts the drawdowns on month-end values instead, as the Drawdowns "
+                  "chart's Month-end view does; the shaded study is on daily closes, so it is left off there.")
+    return fig_d, sub
+
+
+def _ddc_build(daily_equity, balanced_data, spy_daily_equity, cal, period_start, lev_tag="",
+               band=None, band_note="", live=None, ds=None, basis="daily", buttons=False):
     """Drawdowns in context for the run just made: every drawdown of 10% or more (the DDC_MAX_ROWS deepest) with
     the live account's decline when known, over each portfolio's worst on one scale, and the fixed study's band.
     With the default run given (ds, from ds_chart_run; November 29, 2026), each row pairs this run's bar with the
@@ -5340,27 +5444,53 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     settings alone gets a row of its own, and the lower part adds the default settings' worst drawdown.
     The default settings' bars are outlined and pale, the key sits under the top title, and the top paired row
     says which bar is which (November 29, 2026, later).
-    Returns (figure, the heading's sub-line as HTML)."""
+    basis (November 30, 2026): "daily" counts the drawdowns on daily closes, "month" on month-end values
+    (ddc_month_ends). buttons: leave room under the key for the Daily / Month-end buttons. The label column
+    widens to fit the longest label (ddc_label_px), and the y axes carry explicit ranges, so two views can share
+    one figure. Returns (figure, the heading's sub-line as HTML)."""
     from plotly.subplots import make_subplots
+    month = basis == "month"
 
-    def on_cal(s):
+    def on_cal(s, cap=None):
         s = s.dropna()
         s = s[s.index >= period_start]
-        return s[s.index.isin(cal)] if cal is not None and len(cal) else s
+        s = s[s.index.isin(cal)] if cal is not None and len(cal) else s
+        if cap is not None:
+            s = s[s.index <= cap]
+        return ddc_month_ends(s) if month else s
 
-    e = on_cal(daily_equity)
-    start, end = e.index[0], e.index[-1]
+    e_day = on_cal(daily_equity) if not month else None
+    if month:
+        _d = daily_equity.dropna()
+        _d = _d[_d.index >= period_start]
+        _d = _d[_d.index.isin(cal)] if cal is not None and len(cal) else _d
+        start, day_end = _d.index[0], _d.index[-1]
+        e = ddc_month_ends(_d)
+        end = e.index[-1]
+    else:
+        e = e_day
+        start, end = e.index[0], e.index[-1]
+        day_end = end
+
+    def fmt_d(d):
+        return f"{pd.Timestamp(d):%b %Y}" if month else ddc_day(d)
+
     eps = ddc_episodes(e)
     big = sorted([x for x in eps if x[3] <= -DDC_MIN], key=lambda x: x[3])
 
     def rec_text(p, r):
-        return f"back to peak in {ddc_months(p, r)} months" if r is not None else f"not back to peak by {ddc_day(end)}"
+        return (f"back to peak in {ddc_months(p, r)} months" if r is not None
+                else f"not back to peak by {fmt_d(end)}" + (" month-end" if month else ""))
+
+    def rec_short(p, r):
+        # The lower part's labels also carry the years, so an open drawdown says less there (November 30, 2026).
+        return f"back to peak in {ddc_months(p, r)} months" if r is not None else "not yet back to peak"
 
     def hover(name, p, t, r, d, what):
-        back = (f"Back to peak {ddc_day(r)}, {ddc_months(p, r)} months" if r is not None
-                else f"Not back to peak by {ddc_day(end)}")
-        return (f"<b>{ae_esc(name)}</b> ({what})<br>Peak {ddc_day(p)}, low {ddc_day(t)}<br>{back}<br>"
-                f"Depth {ae_neg(f'{d:.2%}')}")
+        back = (f"Back to peak {fmt_d(r)}, {ddc_months(p, r)} months" if r is not None
+                else f"Not back to peak by {fmt_d(end)}")
+        return (f"<b>{ae_esc(name)}</b> ({what}{', month-end values' if month else ''})<br>"
+                f"Peak {fmt_d(p)}, low {fmt_d(t)}<br>{back}<br>Depth {ae_neg(f'{d:.2%}')}")
 
     top = [dict(mag=-d * 100.0, color=DDC_BACKTEST, text=ae_neg(f"{d:.1%}"),
                 label=ddc_row_label(ddc_years(p, t), rec_text(p, r)), hover=hover(ddc_years(p, t), p, t, r, d, "backtest"))
@@ -5369,7 +5499,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     # day. Its rows replace the ones above: each pairs the two runs over one span of dates (ddc_pairs).
     ds_e = None
     if ds is not None and ds.get("deq") is not None and len(ds["deq"]):
-        ds_e = on_cal(ds["deq"])
+        ds_e = on_cal(ds["deq"], day_end)
         ds_e = ds_e[ds_e.index <= end]
         if len(ds_e) < 2:
             ds_e = None
@@ -5398,8 +5528,11 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         mag = max(0.0, -depth)
         top.append(dict(mag=mag, color=BRAND_PURPLE, now=True, text=f"<b>{ae_neg(f'-{mag:.1f}%')}</b>",
                         label=ddc_row_label("Live account now", "at a new high" if mag < 0.005
-                                            else f"from the {ddc_day(peak)} high", live=True),
-                        hover=(f"<b>Live account now</b> (Fidelity reconstruction)<br>High {ddc_day(peak)}<br>"
+                                            else (f"from the {peak:%b %Y} month-end high" if month
+                                                  else f"from the {ddc_day(peak)} high"), live=True),
+                        hover=(f"<b>Live account now</b> (Fidelity reconstruction"
+                               + (", month-end values, the latest month to its latest close" if month else "")
+                               + f")<br>High {ddc_day(peak)}<br>"
                                f"Close {ddc_day(last)}<br>Depth {ae_neg(f'-{mag:.2f}%')}")))
     if not top:
         top.append(dict(mag=0.0, color=DDC_BACKTEST, text="", label=ddc_row_label("None", "no drawdown of 10% or more"),
@@ -5411,18 +5544,18 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         p, t, r, d = min(eps, key=lambda x: x[3])
         nm = "Asymmetric Edge (backtest)" + lev_tag
         bottom.append(dict(mag=-d * 100.0, color=DDC_BACKTEST, text=ae_neg(f"{d:.1%}"),
-                           label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_text(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
+                           label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_short(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
     if eps_b:
         p, t, r, d = min(eps_b, key=lambda x: x[3])
         nm = f"{dw['Name']} (backtest)"
         bottom.append(dict(mag=-d * 100.0, color=DDC_DS_FILL, edge=BRAND_PURPLE_FADE, text=ae_neg(f"{d:.1%}"),
-                           label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_text(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
+                           label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_short(p, r)}"), hover=hover(nm, p, t, r, d, "backtest")))
     for key, ticker in DDC_BENCH:
         series = spy_daily_equity if ticker == "SPY" else next(
             (b.get("daily_equity") for b in balanced_data if b.get("ticker") == ticker), None)
         if series is None or not len(series):
             continue
-        s = on_cal(series)
+        s = on_cal(series, day_end)
         s = s[s.index <= end]
         b_eps = ddc_episodes(s) if len(s) > 1 else []
         if not b_eps:
@@ -5430,7 +5563,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         p, t, r, d = min(b_eps, key=lambda x: x[3])
         nm = AE_BENCH_NAMES.get(ticker, ticker) + lev_tag
         bottom.append(dict(mag=-d * 100.0, color=AE_DD_LOOK[key][0], text=ae_neg(f"{d:.1%}"),
-                           label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_text(p, r)}"),
+                           label=ddc_row_label(nm, f"{ddc_years(p, t)}, {rec_short(p, r)}"),
                            hover=hover(nm, p, t, r, d, "total return")))
 
     n1, n2 = len(top), max(len(bottom), 1)
@@ -5438,7 +5571,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     # On a phone: a narrower label column in smaller type, more room right of the bars for their figures,
     # each title on two lines, and no note beside the band (the heading's sub-line says the same).
     mob = ae_is_mobile()
-    left = 206 if mob else DDC_LEFT
+    left = max(206 if mob else DDC_LEFT, min(ddc_label_px(top + bottom, mob), 260 if mob else 340))
     if mob:
         M_T, GAP, M_R = 76, 94, 52
     # The colour key sits under the top title, beside the bars it names (November 29, 2026; it was under the
@@ -5447,7 +5580,8 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
             + ([(f"{dw['Name']} (lower bar)", DDC_DS_FILL, BRAND_PURPLE_FADE)] if ds_e is not None else [])
             + ([("Live account", BRAND_PURPLE, BRAND_PURPLE)] if live is not None else []))
     key_h = DDC_KEY_H + (22 if mob and ds_e is not None else 0)
-    M_T, M_B = M_T + key_h, M_B - DDC_KEY_H
+    btn_h = DDC_BTN_H if buttons else 0
+    M_T, M_B = M_T + key_h + btn_h, M_B - DDC_KEY_H
     plot_h = (n1 + n2) * DDC_ROW + GAP
     row_heights = [n1, n2]
     if ds_e is not None:
@@ -5486,7 +5620,9 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
                 hovertext=[rows[i]["ds_hover"] for i in pr], hovertemplate="%{hovertext}<extra></extra>",
                 showlegend=False,
             ), row=row, col=1)
-        fig.update_yaxes(tickmode="array", tickvals=ys, ticktext=[r["label"] for r in rows], autorange="reversed",
+        # An explicit range, deepest row at the foot, so the Month-end view can swap its rows in (November 30, 2026).
+        fig.update_yaxes(tickmode="array", tickvals=ys, ticktext=[r["label"] for r in rows],
+                         range=[len(rows) - 0.5, -0.5], autorange=False,
                          showgrid=False, ticks="", ticklabelstandoff=8 if mob else 12,
                          tickfont=dict(size=13 if mob else 15, color=AE_INK),
                          fixedrange=True, row=row, col=1)
@@ -5516,14 +5652,15 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
                                align="left", showarrow=False, text=band["text"],
                                font=dict(size=12, color=AE_BODY, family=AE_SANS))
 
-    title_top = (f"Every drawdown of 10% or more, {start:%b %Y} to {end:%b %Y}"
+    on_what = "month-end values" if month else "daily closes"
+    title_top = (f"Every drawdown of 10% or more on {on_what}, {start:%b %Y} to {end:%b %Y}"
                  + (", and the live account now" if live is not None else ""))
     title_bottom = "Worst drawdown over the same period: the strategy and the market"
     if ds_e is not None:
-        title_top = (f"Every drawdown of 10% or more in either run, {start:%b %Y} to {end:%b %Y}"
+        title_top = (f"Every drawdown of 10% or more in either run, on {on_what}, {start:%b %Y} to {end:%b %Y}"
                      + (", and the live account now" if live is not None else ""))
         title_bottom = "Worst drawdown over the same period: both runs and the market"
-    for y, text, lift in ((fig.layout.yaxis.domain[1], title_top, 14 + key_h),
+    for y, text, lift in ((fig.layout.yaxis.domain[1], title_top, 14 + key_h + btn_h),
                           (fig.layout.yaxis2.domain[1], title_bottom, 14)):
         html_text = ae_esc(text)
         if mob:
@@ -5541,7 +5678,7 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
         font=dict(family=AE_SANS, size=13, color=AE_AXIS),
         margin=dict(t=M_T, b=M_B, l=left, r=M_R), hovermode="closest",
         legend=dict(orientation="h", xref="container", yref="container", x=0, xanchor="left",
-                    y=1 - (M_T - key_h - 8) / height, yanchor="top", font=dict(size=13, color=AE_BODY),
+                    y=1 - (M_T - key_h - btn_h - 8) / height, yanchor="top", font=dict(size=13, color=AE_BODY),
                     itemsizing="constant", itemclick=False, itemdoubleclick=False),
         hoverlabel=dict(bgcolor="#ffffff", bordercolor=AE_CARD, font=dict(family=AE_SANS, size=13, color=AE_INK)),
     )
@@ -5550,13 +5687,13 @@ def ae_fig_drawdown_context(daily_equity, balanced_data, spy_daily_equity, cal, 
     if big:
         p, t, r, d = big[0]
         n = len(big)
-        parts.append(f"{n} drawdown{'s' if n != 1 else ''} of 10% or more from {start:%B %Y} to {end:%B %Y}"
+        parts.append(f"{n} drawdown{'s' if n != 1 else ''} of 10% or more on {on_what} from {start:%B %Y} to {end:%B %Y}"
                      + (f" (the {DDC_MAX_ROWS} deepest shown)" if n > DDC_MAX_ROWS else "")
                      + f". The deepest, {ae_neg(f'{d:.1%}')} in {ddc_years(p, t)}, "
                      + (f"took {ddc_months(p, r)} months to get back to its peak." if r is not None
                         else "had not recovered by the end of the backtest."))
     else:
-        parts.append(f"No drawdown of 10% or more from {start:%B %Y} to {end:%B %Y}.")
+        parts.append(f"No drawdown of 10% or more on {on_what} from {start:%B %Y} to {end:%B %Y}.")
     if ds_e is not None:
         big_b = sorted([x for x in eps_b if x[3] <= -DDC_MIN], key=lambda x: x[3])
         said = ("In each row the upper, solid bar is this backtest and the lower, outlined bar is "
@@ -5603,6 +5740,11 @@ def ae_fig_annual(strat_returns, bench_returns, balanced_data, lev_tag="", ds=No
             visible="legendonly" if name.startswith("60/40") else True,
         ))
     ae_layout(fig, height=380, yfmt=".0%", xhover=None)
+    # The legend sits at the foot of the figure, below a margin kept for the years (Tyler, November 30, 2026: in
+    # Firefox the legend, placed a share of the plot's height below the axis, covered the years).
+    mob = ae_is_mobile()
+    fig.update_layout(height=380 + (40 if mob else 24), margin=dict(b=96 if mob else 64),
+                      legend=dict(yref="container", y=0, yanchor="bottom", valign="top"))
     fig.update_layout(barmode="group", bargap=0.28, bargroupgap=0.06)
     fig.update_xaxes(type="category", showspikes=False, tickangle=0, nticks=16)
     fig.update_yaxes(zeroline=True, zerolinecolor=AE_CONTROL, zerolinewidth=1)
@@ -5660,6 +5802,8 @@ HL_BEAR_MIN = 0.20                          # a bear market: a fall of 20% or mo
 HL_BEAR_FILL = "rgba(120,113,105,0.13)"     # the bands, a warm gray under the data
 HL_BEAR_KEY = "rgba(120,113,105,0.30)"      # their legend swatch, a shade darker so it shows on white
 HL_BEAR_NAME = "S&P 500 bear market"
+HL_BEAR_GROUP = "hl_bear"                   # the bands and their swatch toggle together (November 30, 2026)
+HL_LOST_GROUP = "hl_lost"                   # the Year by year chart's hatching and its swatch (November 30, 2026)
 HL_UP_FILL = "rgba(31,138,76,0.22)"         # AE_GAIN at 0.22, as on the Excess return chart
 HL_DOWN_FILL = "rgba(184,67,47,0.22)"       # AE_LOSS at 0.22
 HL_FAINT = "rgba(28,27,25,0.35)"            # the faint 24-month line
@@ -5730,13 +5874,16 @@ def hl_bear_bands(fig, bears, lo=None, hi=None):
             continue
         # add_shape with the dates as text: add_vrect, or a Timestamp in a shape, makes Plotly rewrite every
         # trace's dates to the nanosecond (the same dates, but no longer the stored data they were)
+        # The bands share the legend swatch's group, so a click on "S&P 500 bear market" hides and shows them (Tyler,
+        # November 30, 2026: before, the click dimmed the swatch and left the bands drawn).
         fig.add_shape(type="rect", xref="x", yref="y domain", x0=f"{a:%Y-%m-%d}", x1=f"{b:%Y-%m-%d}", y0=0, y1=1,
-                      fillcolor=HL_BEAR_FILL, line=dict(width=0), layer="below")
+                      fillcolor=HL_BEAR_FILL, line=dict(width=0), layer="below",
+                      legendgroup=HL_BEAR_GROUP, showlegend=False)
         n += 1
     if n:
         fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=HL_BEAR_NAME, showlegend=True,
                                  marker=dict(symbol="square", size=12, color=HL_BEAR_KEY, line=dict(width=0)),
-                                 hoverinfo="skip", legendrank=2000))
+                                 hoverinfo="skip", legendrank=2000, legendgroup=HL_BEAR_GROUP))
     return n
 
 
@@ -5879,8 +6026,6 @@ def hl_fig_years(yt, bears=None, w=None):
     wid = [(b - a).total_seconds() * 1000.0 * 0.78 for a, b in zip(lo, hi)]
     lost = [bool(v < 0) for v in yt["b"]]
     opac = [0.45 if m < 12 else 0.9 for m in yt["months"]]
-    pat = dict(shape=["/" if x else "" for x in lost], fgcolor="rgba(255,255,255,0.9)", size=7, solidity=0.32,
-               fillmode="overlay")
 
     def pct(v):
         return ae_neg(f"{v:.1%}") if np.isfinite(v) else "n/a"
@@ -5898,7 +6043,6 @@ def hl_fig_years(yt, bears=None, w=None):
     tags = []
     for v_i, (label, col, up_name, down_name) in enumerate(views):
         y = yt[col].astype(float).values
-        color = [AE_GAIN if g > HL_LEVEL else AE_LOSS if g < -HL_LEVEL else BRAND_INDIGO for g in y]
         tx = []
         for row, g in zip(yt.to_dict("records"), y):
             if col == "gap":
@@ -5915,34 +6059,48 @@ def hl_fig_years(yt, bears=None, w=None):
             if row["b"] < 0:
                 t += f"<br>{w['The']} lost money this year"
             tx.append(t)
-        fig.add_trace(go.Bar(x=mid, y=y, width=wid, name=label, showlegend=False, visible=(v_i == 0),
-                             marker=dict(color=color, opacity=opac, pattern=pat, line=dict(width=0)),
-                             hovertext=tx, hovertemplate="%{hovertext}<extra></extra>"))
-        tags.append(v_i)
-        # Years with about the same result (Tyler, November 30, 2026): their bar has no height and drew nothing,
-        # so the year looked missing. Each gets a thin gray bar across the zero line, its year's width, with the
-        # same hover, and a key.
+        # Each kind of bar is its own trace, so every legend entry hides and shows its bars (Tyler, November 30,
+        # 2026: "This run ahead", "This run behind" and the hatching's key were keys alone, and a click on them
+        # changed nothing on the chart). Years with about the same result (Tyler, November 30, 2026) have no height
+        # and drew nothing, so the year looked missing: each gets a thin gray bar across the zero line, its year's
+        # width, with the same hover.
+        fin = np.abs(y[np.isfinite(y)])
+        h = max(float(fin.max()) if len(fin) else 0.0, 0.01) * HL_LEVEL_BAR
         lvl = [i for i, g in enumerate(y) if np.isfinite(g) and abs(g) <= HL_LEVEL]
-        if lvl:
-            fin = np.abs(y[np.isfinite(y)])
-            h = max(float(fin.max()), 0.01) * HL_LEVEL_BAR
-            fig.add_trace(go.Bar(x=[mid[i] for i in lvl], y=[h] * len(lvl), base=[-h / 2] * len(lvl),
-                                 width=[wid[i] for i in lvl], name="About the same", showlegend=True,
-                                 visible=(v_i == 0), legendrank=1001,
-                                 marker=dict(color="#8A8F98", opacity=[opac[i] for i in lvl], line=dict(width=0),
-                                             pattern=dict(pat, shape=[pat["shape"][i] for i in lvl])),
-                                 hovertext=[tx[i] for i in lvl], hovertemplate="%{hovertext}<extra></extra>"))
+        drawn = {}                                   # bar index -> (height, base), for the hatching laid over it
+        for nm, c, idx, rank in ((up_name, AE_GAIN, [i for i, g in enumerate(y) if np.isfinite(g) and g > HL_LEVEL], 990),
+                                 (down_name, AE_LOSS, [i for i, g in enumerate(y) if np.isfinite(g) and g < -HL_LEVEL], 995),
+                                 ("About the same", "#8A8F98", lvl, 1001)):
+            if not idx:
+                continue
+            level = nm == "About the same"
+            ys = [h if level else float(y[i]) for i in idx]
+            base = [-h / 2 if level else 0.0 for _ in idx]
+            for i, yy, bb in zip(idx, ys, base):
+                drawn[i] = (yy, bb)
+            fig.add_trace(go.Bar(x=[mid[i] for i in idx], y=ys, base=base, width=[wid[i] for i in idx], name=nm,
+                                 showlegend=True, visible=(v_i == 0), legendrank=rank,
+                                 marker=dict(color=c, opacity=[opac[i] for i in idx], line=dict(width=0)),
+                                 hovertext=[tx[i] for i in idx], hovertemplate="%{hovertext}<extra></extra>"))
             tags.append(v_i)
-        for nm, c in ((up_name, AE_GAIN), (down_name, AE_LOSS)):
-            fig.add_trace(go.Bar(x=[None], y=[None], name=nm, marker=dict(color=c, opacity=0.9), hoverinfo="skip",
-                                 showlegend=True, visible=(v_i == 0)))
+        # The hatching for years the default settings lost money: white stripes laid over those years' bars, in
+        # one group with its key below, so a click on the key takes the stripes off.
+        hatch = [i for i in sorted(drawn) if lost[i]]
+        if hatch:
+            fig.add_trace(go.Bar(x=[mid[i] for i in hatch], y=[drawn[i][0] for i in hatch],
+                                 base=[drawn[i][1] for i in hatch], width=[wid[i] for i in hatch],
+                                 name=f"{w['Name']} lost money that year", showlegend=False, visible=(v_i == 0),
+                                 legendgroup=HL_LOST_GROUP, hoverinfo="skip",
+                                 marker=dict(color="rgba(0,0,0,0)", line=dict(width=0),
+                                             pattern=dict(shape="/", fgcolor="rgba(255,255,255,0.9)", size=7,
+                                                          solidity=0.32, fillmode="overlay"))))
             tags.append(v_i)
-    if any(lost):
-        fig.add_trace(go.Bar(x=[None], y=[None], name=f"{w['Name']} lost money that year", hoverinfo="skip",
-                             showlegend=True,
-                             marker=dict(color="#8A8F98", pattern=dict(shape="/", fgcolor="#ffffff", size=7,
-                                                                       solidity=0.32, fillmode="overlay"))))
-        tags.append("all")
+            # Its key, one per view, so a view's stripes and key are shown again together when the buttons switch.
+            fig.add_trace(go.Bar(x=[None], y=[None], name=f"{w['Name']} lost money that year", hoverinfo="skip",
+                                 showlegend=True, visible=(v_i == 0), legendgroup=HL_LOST_GROUP, legendrank=1500,
+                                 marker=dict(color="#8A8F98", pattern=dict(shape="/", fgcolor="#ffffff", size=7,
+                                                                           solidity=0.32, fillmode="overlay"))))
+            tags.append(v_i)
     if hl_bear_bands(fig, bears, mid[0] - (hi[0] - lo[0]) * 0.39, mid[-1] + (hi[-1] - lo[-1]) * 0.39):
         tags.append("all")
     ae_layout(fig, height=HL_HEIGHT, yfmt="+.0%", xhover=None, top=46 if len(views) > 1 else 12)
@@ -5950,10 +6108,15 @@ def hl_fig_years(yt, bears=None, w=None):
     fig.update_xaxes(type="date", showspikes=False)
     fig.update_yaxes(zeroline=True, zerolinecolor=AE_CONTROL, zerolinewidth=1)
     if len(views) > 1:
-        fig.update_layout(updatemenus=ae_buttons(
-            [v[0] for v in views],
-            [[{"visible": [t == "all" or t == v_i for t in tags]}] for v_i in range(len(views))]))
+        fig.update_layout(updatemenus=ae_buttons([v[0] for v in views], hl_view_args(tags, len(views))))
     return fig
+
+
+def hl_view_args(tags, n_views):
+    """The buttons' arguments for switching views: only the traces of a view are shown or hidden, so a key the
+    views share (the bear markets, the hatching) stays as a legend click left it (November 30, 2026)."""
+    idx = [i for i, t in enumerate(tags) if t != "all"]
+    return [[{"visible": [tags[i] == v_i for i in idx]}, {}, idx] for v_i in range(n_views)]
 
 
 def hl_fig_gap(views, yfmt, tickfmt, bears=None, yrange=None):
@@ -5986,9 +6149,7 @@ def hl_fig_gap(views, yfmt, tickfmt, bears=None, yrange=None):
     fig.add_hline(y=0.0, line=dict(color="#9CA3AF", width=1, dash="dot"))
     fig.update_layout(legend=dict(y=-0.16, font=dict(size=11.5)))
     if len(views) > 1:
-        fig.update_layout(updatemenus=ae_buttons(
-            [v[0] for v in views],
-            [[{"visible": [t == "all" or t == v_i for t in tags]}] for v_i in range(len(views))]))
+        fig.update_layout(updatemenus=ae_buttons([v[0] for v in views], hl_view_args(tags, len(views))))
     return fig
 
 
@@ -10630,12 +10791,30 @@ if run_button or _ae_redraw:
                             metric_cols.append((entry["label"], entry["metrics"], entry["color"]))
                         # The default run's column, beside the strategy's, when this run changed a
                         # setting and the two cover the same months (November 20, 2026).
+                        _win_on = False
                         if ds_state.get("cmp") and ds_state["cmp"]["same"]:
                             metric_cols.insert(1, (_ds_w["Name"], ds_state["cmp"]["base"], BRAND_PURPLE_FADE))
+                            _win_on = True
 
                         def _fmt_occurrence(ts, kind):
                             # (inline text, hover text) for the date beneath a value,
                             # matching the Chart Dashboard's labels.
+                            if kind in ("dspan", "mspan", "year"):
+                                # A drawdown's high and low, or a year's first and last month (November 30, 2026).
+                                if not isinstance(ts, (tuple, list)) or len(ts) != 2 or ts[0] is None or ts[1] is None:
+                                    return None
+                                a, b = pd.Timestamp(ts[0]), pd.Timestamp(ts[1])
+                                if kind == "year":
+                                    if a.month == 1 and b.month == 12:
+                                        return str(a.year), f"Calendar year {a.year}"
+                                    return (f"{a.year}, {a:%b}–{b:%b}",
+                                            f"Calendar year {a.year}, {a:%B} to {b:%B} only (a part year)")
+                                if kind == "mspan":
+                                    inline = (f"{a:%b}–{b:%b %Y}" if a.year == b.year else f"{a:%b %Y}–{b:%b %Y}")
+                                    return inline, f"From the {a:%B %Y} month-end high to the {b:%B %Y} month-end low"
+                                da, db = f"{a:%b} {a.day}, {a.year}", f"{b:%b} {b.day}, {b.year}"
+                                inline = (f"{a:%b} {a.day}–{b:%b} {b.day}, {b.year}" if a.year == b.year else f"{da}–{db}")
+                                return inline, f"From the {da} high to the {db} low, on daily closes"
                             ts = pd.Timestamp(ts)
                             if kind == "month":
                                 return ts.strftime("%b %Y"), ts.strftime("%B %Y")
@@ -10665,18 +10844,45 @@ if run_button or _ae_redraw:
                             ),
                         }
 
-                        def metric_row(name, key, fmt, bold, date_key=None, date_kind=None):
+                        # The figure each format shows, for deciding which of the strategy and the default settings
+                        # is better: two runs level as shown are level (November 30, 2026).
+                        _shown = {fmt_pct: lambda x: round(x * 100, 2), fmt_ratio: lambda x: round(x, 2),
+                                  fmt_dollar: lambda x: round(x)}
+
+                        def _num(v):
+                            return (float(v) if isinstance(v, (int, float, np.floating, np.integer))
+                                    and np.isfinite(v) else None)
+
+                        def metric_row(name, key, fmt, bold, date_key=None, date_kind=None, better=1):
+                            # better: 1 when a higher figure is better, -1 when lower, 0 for no green pill.
                             label = ae_esc(name)
                             if name in RATIO_TIPS:
                                 label = (f'<span class="ae-tip">{ae_esc(name)}<span class="ae-tip-i">i</span>'
                                          f'<span class="ae-tip-box">{ae_esc(RATIO_TIPS[name])}</span></span>')
+                            # With the default settings' (or the pinned run's) column beside the strategy's, the
+                            # better of the two figures gets a green pill (Tyler, November 30, 2026).
+                            win = None
+                            if _win_on and better and len(metric_cols) > 1:
+                                a, b = _num(metric_cols[0][1].get(key)), _num(metric_cols[1][1].get(key))
+                                if a is not None and b is not None:
+                                    a, b = _shown[fmt](a), _shown[fmt](b)
+                                    if a != b:
+                                        win = 0 if (a - b) * better > 0 else 1
                             vals = []
-                            for _, m, _c in metric_cols:
+                            for i, (_, m, _c) in enumerate(metric_cols):
                                 v = ae_esc(fmt(m.get(key, 0)))
+                                if i == win:
+                                    v = f'<span class="ae-win">{v}</span>'
                                 dt = m.get(date_key) if date_key else None
+                                occ = None
                                 if dt is not None and not (isinstance(dt, float) and np.isnan(dt)):
-                                    inline, tip = _fmt_occurrence(dt, date_kind)
-                                    v = f'<span title="{ae_esc(tip)}">{v}<span class="ae-date">{ae_esc(inline)}</span></span>'
+                                    occ = _fmt_occurrence(dt, date_kind)
+                                if occ:
+                                    inline, tip = occ
+                                    # A date range breaks only after its dash, so a narrow column shows the
+                                    # high's date over the low's (November 30, 2026).
+                                    inline_h = ae_esc(inline.replace(" ", " ")).replace("–", "–<wbr>")
+                                    v = f'<span title="{ae_esc(tip)}">{v}<span class="ae-date">{inline_h}</span></span>'
                                 vals.append(v)
                             return (label, vals, bold)
 
@@ -10685,8 +10891,8 @@ if run_button or _ae_redraw:
                         metrics_rows = [
                             metric_row("Sortino Ratio",     "Sortino Ratio",       fmt_ratio,  True),
                             metric_row("CAGR",              "CAGR",                fmt_pct,    True),
-                            metric_row("Max Drawdown",      "Max Drawdown",        fmt_pct,    True),
-                            metric_row("Max DD (Daily)",    "Max Drawdown (Daily)", fmt_pct,   True),
+                            metric_row("Max Drawdown",      "Max Drawdown",        fmt_pct,    True,  "Max DD Span",       "mspan"),
+                            metric_row("Max DD (Daily)",    "Max Drawdown (Daily)", fmt_pct,   True,  "Max DD Daily Span", "dspan"),
                             metric_row("Worst Single Day",  "Worst Day",           fmt_pct,    False),
                             metric_row("Worst Week",        "Worst Week",          fmt_pct,    False, "Worst Week Date",  "week"),
                             metric_row("Best Week",         "Best Week",           fmt_pct,    False, "Best Week Date",   "week"),
@@ -10694,9 +10900,9 @@ if run_button or _ae_redraw:
                             metric_row("Best Month",        "Best Month",          fmt_pct,    False, "Best Month Date",  "month"),
                             metric_row("Calmar Ratio",      "Calmar Ratio",        fmt_ratio,  False),
                             metric_row("Martin Ratio",      "Martin Ratio",        fmt_ratio,  False),
-                            metric_row("Annualized Vol",    "Annualized Vol",      fmt_pct,    False),
-                            metric_row("Best Year",         "Best Year",           fmt_pct,    False),
-                            metric_row("Worst Year",        "Worst Year",          fmt_pct,    False),
+                            metric_row("Annualized Vol",    "Annualized Vol",      fmt_pct,    False, better=-1),
+                            metric_row("Best Year",         "Best Year",           fmt_pct,    False, "Best Year Span",   "year"),
+                            metric_row("Worst Year",        "Worst Year",          fmt_pct,    False, "Worst Year Span",  "year"),
                             metric_row("Win Rate",          "Win Rate (monthly)",  fmt_pct,    False),
                             metric_row("Total Return",      "Total Return",        fmt_pct,    False),
                             metric_row(growth_key,          growth_key,            fmt_dollar, False),
@@ -10711,8 +10917,9 @@ if run_button or _ae_redraw:
                             html_parts.append(('<tr class="ae-bold">' if is_bold else "<tr>") + f'<td class="ae-k">{metric}</td>{cells}</tr>')
                         html_parts.append("</tbody></table></div>")
                         ae_md(ae_h3("Performance Summary", "Key figures first, in bold. Hover the i beside a ratio for what it measures."
-                                    + (f" The {_ds_w['Name']} column is {_ds_what}."
-                                       if any(_lbl == _ds_w["Name"] for _lbl, _m, _c in metric_cols) else "") + _cmp_sub,
+                                    + (f" The {_ds_w['Name']} column is {_ds_what}, and a green pill marks the better "
+                                       f"of the Strategy and {_ds_w['Name']} figures."
+                                       if _win_on else "") + _cmp_sub,
                                     anchor="ov-summary"))
                         ae_md("".join(html_parts))
 
@@ -10953,7 +11160,8 @@ if run_button or _ae_redraw:
                             _ddc_cal = market_trading_dates(daily_prices)
                             _ddc_fig, _ddc_sub = ae_fig_drawdown_context(
                                 daily_equity, balanced_data, spy_daily_equity, _ddc_cal,
-                                pd.Timestamp(_p0.year, _p0.month, 1), lev_tag, _ddc_b, _ddc_note, ddc_live(), ds=_ds_run)
+                                pd.Timestamp(_p0.year, _p0.month, 1), lev_tag, _ddc_b, _ddc_note, ddc_live(), ds=_ds_run,
+                                live_month=ddc_live("month"))
                             ae_md(ae_h3("Drawdowns in context", _ddc_sub, anchor="rd-context"))
                             ae_plot(_ddc_fig, "Drawdowns in Context", "ae_drawdown_context")
                         except Exception as _ddc_exc:  # noqa: BLE001 - the section must never take the tab down
