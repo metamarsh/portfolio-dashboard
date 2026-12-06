@@ -8759,7 +8759,7 @@ def wd_share(v):
     """A share of histories as a whole percent, never rounded to 100% or 0% unless it is exactly that."""
     if 0.995 <= v < 1.0:
         return "over 99%"
-    if 0.0 < v < 0.005:
+    if 0.0 < v <= 0.005:          # 25 of 5,000 had shown as "0%" (December 6, 2026)
         return "under 1%"
     return f"{v:.0%}"
 
@@ -8853,17 +8853,21 @@ def wd_fig_balance(lines, log, floor):
     return fig
 
 
-def wd_fig_rates(lines, plan_rate=None):
-    """The highest rate that lasted, by start date. lines: (name, start dates, rates, color, width, dash)."""
+def wd_fig_rates(lines, plan_rate=None, to_start=False):
+    """The highest rate that lasted, by start date. lines: (name, start dates, rates, color, width, dash).
+    Hover shows each rate rounded down, as the tiles do (December 6, 2026). to_start: the plan's rate is only
+    where a flexible rule starts."""
     fig = go.Figure()
     for i, (name, x, y, color, width, dash) in enumerate(lines):
         fig.add_trace(go.Scatter(x=x, y=y, mode="lines", name=ae_esc(name), legendrank=len(lines) - i,
                                  line=dict(color=color, width=width, dash=dash),
-                                 hovertemplate=f"{ae_esc(name)}: %{{y:.1%}}<extra></extra>"))
+                                 customdata=[wd_rate(v) for v in np.asarray(y, dtype=float)],
+                                 hovertemplate=f"{ae_esc(name)}: %{{customdata}}<extra></extra>"))
     ae_layout(fig, height=380, yfmt=".0%", xhover="Started %b %Y")
     if plan_rate is not None and np.isfinite(plan_rate) and plan_rate > 0:
         fig.add_hline(y=plan_rate, line=dict(color="#9CA3AF", width=1.2, dash="dot"),
-                      annotation_text=f"this plan: {plan_rate:.1%}", annotation_position="bottom right",
+                      annotation_text=f"this plan: {plan_rate:.1%}" + (" to start" if to_start else ""),
+                      annotation_position="bottom right",
                       annotation_font=dict(size=12, color=AE_BODY))
     fig.update_yaxes(rangemode="tozero")
     return fig
@@ -8917,8 +8921,9 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
     money, short = M.money, M.short_money
     sets = ae_series_set(strat_returns, bench_returns, balanced_data, lev_tag)
     spy_name = AE_BENCH_NAMES.get(BENCHMARK_TICKER, BENCHMARK_TICKER) + lev_tag
-    p0, p1 = strat_returns.index[0], strat_returns.index[-1]
-    n_run = len(strat_returns)
+    # The heading's first month; p0, p1 and n_run are set again from the strategy line itself once it is built.
+    _s_kept = strat_returns.dropna()
+    p0 = _s_kept.index[0] if len(_s_kept) else strat_returns.index[0]
 
     # ---- the opening (fixed words: the plan's own headline comes under the boxes, once they are read) ----
     ae_md(ae_head(f"Withdrawals · {p0:%B %Y} through {res_close}" + (f" ({res_note})" if res_note else "")
@@ -8978,10 +8983,13 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
                               help="Steady takes the same dollars every time (Portfolio Visualizer's way). "
                                    "Guardrails cuts spending 10% when withdrawals have grown to more than 1.2 times "
                                    "their starting share of the account, raises it 10% when they have shrunk below "
-                                   "0.8 times, and after a down year starts the next year at the payment this year "
-                                   "began with, skipping the inflation raise. Floor and ceiling "
+                                   "0.8 times, and after a down year in which prices rose, while withdrawals are a "
+                                   "bigger share of the account than at the start, starts the next year at the "
+                                   "payment this year began with, skipping the inflation raise. Floor and ceiling "
                                    "spends the starting percent of the account each year, but never less than 85% "
-                                   "or more than 120% of the first year's spending after inflation. Both are set "
+                                   "or more than 120% of the first year's spending"
+                                   + (" after inflation" if indexed else " in the same dollars, since inflation "
+                                      "adjustment is off") + ". Both are set "
                                    "once a year, on the plan's anniversary. Their numbers can be changed under "
                                    "Rule and tax settings.")
     rule = WD_RULES[rule_label] if mode == "withdraw_fixed" else "steady"
@@ -9013,10 +9021,12 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
                                           format="%.0f", key="wd_gr_step", disabled=(rule != "guardrails")) / 100.0
         plan["gr_skip_raise"] = e3.checkbox("Guardrails: no inflation raise after a down year", value=True,
                                             key="wd_gr_skip", disabled=(rule != "guardrails"),
-                                            help="Payments rise with prices through each year. After a down year, the "
-                                                 "next year starts again at the payment this year began with, so the "
-                                                 "monthly payment steps down by about the year's inflation (about 12% "
-                                                 "in 1980).")
+                                            help="Payments rise with prices through each year. After a down year in "
+                                                 "which prices rose, while withdrawals are a bigger share of the "
+                                                 "account than at the start, the next year starts again at the "
+                                                 "payment this year began with, so the monthly payment steps down by "
+                                                 "about the year's inflation (about 12% in 1980). In a year prices "
+                                                 "fell there is no raise to skip, and payments follow prices down.")
         f1, f2, f3 = st.columns(3)
         plan["fc_floor"] = f1.number_input("Floor: never below this share of the first year's spending (%)", 10.0, 100.0,
                                            85.0, 5.0, format="%.0f", key="wd_fc_floor",
@@ -9056,12 +9066,17 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
         is_strat = (name == "Strategy")
         drag = (haircut + tax_s + fees) if is_strat else (tax_b + fees)
         S.append({"name": name, "color": color, "width": width, "dash": dash, "dates": r.index, "months": months,
-                  "r": M.drag_returns(r.to_numpy(dtype=float), drag), "levels": levels, "strat": is_strat,
-                  "full": len(r) == n_run and r.index[0] == p0})
+                  "r": M.drag_returns(r.to_numpy(dtype=float), drag), "levels": levels, "strat": is_strat})
     if not S or not S[0]["strat"]:
         st.info("This run has too few months for the Withdrawals tab.")
         return
     A = S[0]
+    # The run's months are the strategy line's own, after dropna(), and a line is "full" when its months are
+    # the same months (December 6, 2026: they were read from the raw returns, so a missing month at either end
+    # could drop the strategy from the reshuffled histories and pair a benchmark with the wrong inflation).
+    p0, p1, n_run = A["dates"][0], A["dates"][-1], len(A["r"])
+    for s in S:
+        s["full"] = bool(s["months"].equals(A["months"]))
 
     # ---- the plan over the run's whole period, every line ----
     for s in S:
@@ -9112,8 +9127,10 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
 
     # ---- 1. this run's period ----
     def rate_money(rate):
+        # Dollars rounded DOWN, as the rate is, so the figure shown, typed back in, still lasts (December 6, 2026:
+        # rounding to the nearest dollar had shown $3,917 for a rate whose edge was $3,916.75).
         r_ = wd_down(rate)
-        return f"{money(r_ * b0 / per_year)} {per} from {money(b0)}" if np.isfinite(r_) else "N/A"
+        return f"{money(math.floor(r_ * b0 / per_year + 1e-9))} {per} from {money(b0)}" if np.isfinite(r_) else "N/A"
 
     spy = next((s for s in S if s["name"] == spy_name), None)
     if a["ran_out"] >= 0:
@@ -9133,7 +9150,7 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
          lasted),
         ("Highest rate that lasted", wd_rate(A["swr"]),
          ae_esc(rate_money(A["swr"])),
-         "A steady withdrawal" + (", raised with inflation," if rate_indexed else "")
+         "A steady withdrawal" + (", raised with inflation," if rate_indexed else " (the same dollars throughout)")
          + " that reached zero at the period's end, with no cushion; rounded down. Portfolio Visualizer calls its "
          "version the safe withdrawal rate. "
          + (f"<b>Under {ae_esc(rule_label.lower())}: {wd_rate(A['rule_rate'])}</b> to start. " if np.isfinite(A["rule_rate"]) else "")
@@ -9142,7 +9159,8 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
          + (f"{ae_esc(spy['name'])}: {wd_rate(spy['swr'])}." if spy else "")),
         ("Rate that kept the balance whole", wd_rate(A["pwr"]),
          ae_esc(rate_money(A["pwr"])),
-         "A steady withdrawal that left the starting balance intact after inflation. Portfolio Visualizer: the "
+         "A steady withdrawal" + (", raised with inflation," if rate_indexed else " (the same dollars throughout)")
+         + " that left the starting balance intact after inflation. Portfolio Visualizer: the "
          "perpetual withdrawal rate. " + (f"{ae_esc(spy['name'])}: {wd_rate(spy['pwr'])}." if spy else "")),
     ]
     ae_md(wd_tiles(tiles))
@@ -9206,8 +9224,10 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
                  for _, y in yt.iterrows()]
         ae_md(wd_table(["Year", "Balance at the start", "Return", "Put in" if mode == "contribute_fixed" else "Taken out",
                         "Inflation", "Balance at the end", "Balance at the end, after inflation"], yrows))
+        # A contribution plan's column is "Put in", in positive dollars, as in the table above (December 6, 2026).
+        flow_col = (("Put in", -A["sim"]["wd"][0]) if mode == "contribute_fixed" else ("Taken out", A["sim"]["wd"][0]))
         mt = pd.DataFrame({"Month": [f"{d:%Y-%m}" for d in A["dates"]], "Return": A["r"],
-                           "Price level (start = 1)": A["P1"][0], "Taken out": A["sim"]["wd"][0],
+                           "Price level (start = 1)": A["P1"][0], flow_col[0]: flow_col[1],
                            "Balance at the end": A["sim"]["bal"][0],
                            "Balance at the end, after inflation": A["sim"]["bal"][0] / A["P1"][0]})
         st.download_button("Download the month-by-month table (CSV)", mt.to_csv(index=False).encode("utf-8"),
@@ -9218,8 +9238,8 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
     options = [h for h in WD_HORIZONS if n_run >= h * 12 + 11]
     stats = {"ok": True}
     if not options:
-        ae_md(ae_h3("Every start date", "This run is too short for it: the view needs at least 11 years of months.",
-                    anchor="wd-starts"))
+        ae_md(ae_h3("Every start date", "This run is too short for it: the view needs at least "
+                    f"{wd_span(WD_HORIZONS[0] * 12 + 11)} of months.", anchor="wd-starts"))
         ae_md(ae_h3("Reshuffled histories", "This run is too short for it.", anchor="wd-odds"))
     else:
         if st.session_state.get("wd_horizon") not in options:
@@ -9291,7 +9311,8 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
                     f"withdrawal that reached zero exactly {h_years} years later, as a percent of the starting balance a "
                     "year. Low points are the start dates that were hardest on a retiree."))
         ae_plot(wd_fig_rates([(s["name"], s["w"]["starts"], s["w"]["swr"], s["color"], s["width"], s["dash"])
-                              for s in reversed(S) if s.get("w")], rate0 if mode == "withdraw_fixed" else None),
+                              for s in reversed(S) if s.get("w")], rate0 if mode == "withdraw_fixed" else None,
+                             to_start=(mode == "withdraw_fixed" and rule != "steady")),
                 "Withdrawals highest rate by start date", "wd_fig_rates")
 
         ae_md(ae_h3("This plan from every start date",
@@ -9306,13 +9327,16 @@ def _wd_body(strat_returns, bench_returns, balanced_data, lev_tag, res_close, re
                 "wd_fig_fan")
 
         hard = []
+        # The S&P 500's start is found by its month, not by position (December 6, 2026), so a line that began
+        # later still lines up.
+        sw_at = ({m: j for j, m in enumerate(M.to_months(sw["starts"]))} if sw is not None else {})
         for k in order[:5]:
             k = int(k)
             out = (f'<span style="color:{AE_LOSS};font-weight:600">Ran out after {wd_span(int(dep[k]) + 1)}</span>'
                    if dep[k] >= 0 else f"Lasted; ended at {ae_esc(money(float(w['end_real'][k])))}")
-            m_k = sw is not None and k < len(sw["swr"]) and sw["starts"][k] == w["starts"][k]
+            j_k = sw_at.get(M.to_months(w["starts"][k:k + 1])[0])
             hard.append([f"{w['starts'][k]:%B %Y}", out, ae_esc(money(float(w["low_real"][k]))),
-                         wd_rate(float(w["swr"][k]), 2), wd_rate(float(sw["swr"][k]), 2) if m_k else "N/A"])
+                         wd_rate(float(w["swr"][k]), 2), wd_rate(float(sw["swr"][j_k]), 2) if j_k is not None else "N/A"])
         ae_md(ae_h3("The five hardest start dates for this plan", "After inflation, in each start month's dollars."))
         ae_md(wd_table(["Started", "What happened", "Lowest balance on the way", "Highest rate that lasted (strategy)",
                         f"Highest rate that lasted ({spy['name'] if spy else 'S&P 500'})"], hard, left=(1,)))

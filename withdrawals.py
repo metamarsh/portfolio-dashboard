@@ -18,7 +18,9 @@ Conventions (the same everywhere in this file)
   * A plan is a dict; see DEFAULT_PLAN. "amount" is dollars per cashflow in the starting month's dollars; "pct"
     is percent of the balance a year.
   * A path "ran out" in the first month it could not pay the whole withdrawal the plan asked for. It pays what
-    is left, and the balance is zero from then on.
+    is left, and the balance is zero from then on. A monthly return at or below -100% counts as -100%: the
+    balance goes to zero and never below, and a plan that withdraws ran out in that month (December 6, 2026,
+    after the Hermes audit: a return below -100% had made the balance negative and logged fake contributions).
   * Rates are yearly, as a fraction of the starting balance: a monthly $4,000 from $1,000,000 is 0.048.
 
 Every strategy number these functions are applied to is a backtest. NumPy and pandas only; nothing here uses a
@@ -45,7 +47,7 @@ DEFAULT_PLAN = {
     "rule": "steady",               # one of RULES; only "withdraw_fixed" uses the other two
     "gr_band": 0.20,                # guardrails: act when the withdrawal rate drifts this far from where it began
     "gr_step": 0.10,                # guardrails: cut or raise spending by this much
-    "gr_skip_raise": True,          # guardrails: no inflation raise after a down year while the rate is above its start
+    "gr_skip_raise": True,          # guardrails: no inflation raise after a down year in which prices rose, while the rate is above its start
     "fc_floor": 0.85,               # floor and ceiling: spending never below this share of the first year's
     "fc_ceiling": 1.20,             # floor and ceiling: spending never above this share of the first year's
 }
@@ -78,8 +80,18 @@ def to_months(index):
 
 
 def drag_returns(r, points_a_year):
-    """Monthly returns less a yearly drag in points (1.5 means 1.5 points a year), a twelfth of it each month."""
-    return np.asarray(r, dtype=float) - float(points_a_year) / 1200.0
+    """Monthly returns less a yearly drag in points (1.5 means 1.5 points a year), a twelfth of it each month.
+    No month goes below -100%."""
+    return np.maximum(np.asarray(r, dtype=float) - float(points_a_year) / 1200.0, -1.0)
+
+
+def _check_inputs(R, P):
+    """Returns and price levels must be finite numbers and price levels above zero (December 6, 2026: a NaN had
+    made a path read as lasting, because no comparison with NaN is true)."""
+    if not (np.isfinite(R).all() and np.isfinite(P).all()):
+        raise ValueError("returns and price levels must be finite")
+    if (P <= 0).any():
+        raise ValueError("price levels must be positive")
 
 
 def load_cpi(path):
@@ -188,6 +200,9 @@ def reshuffled_windows(r_by_series, inflation, horizon, nboot=5000, seed=2026120
     n, h = len(infl), int(horizon)
     if h > n:
         raise ValueError("the horizon is longer than the history to draw from")
+    for k, v in r_by_series.items():      # a series one month off would pair every month with the wrong inflation
+        if len(v) != n:
+            raise ValueError(f"series {k!r} has {len(v)} months, expected {n} (the inflation series' length)")
     rng = np.random.default_rng(seed)
     idx = sampler.expand_blocks(sampler.block_starts(rng, n, int(nboot), block), n, block)[:, :h]
     out = {k: np.asarray(v, dtype=float)[idx] for k, v in r_by_series.items()}
@@ -204,6 +219,7 @@ def simulate_paths(R, P, plan, amount=None):
     replaces plan["amount"] and may differ by path."""
     R = np.atleast_2d(np.asarray(R, dtype=float))
     P = np.atleast_2d(np.asarray(P, dtype=float))
+    _check_inputs(R, P)
     K, H = R.shape
     mode = plan.get("mode", "withdraw_fixed")
     if mode not in MODES:
@@ -224,6 +240,9 @@ def simulate_paths(R, P, plan, amount=None):
     ones = np.ones(K)
     # Running out means being short by more than rounding: half a cent, or a billionth of the starting balance.
     tol = max(0.005, 1e-9 * abs(b0))
+    R_eff = np.maximum(R, -1.0)               # a month can lose everything, never more
+    # A plan that withdraws ran out in a month whose return wiped the balance out.
+    withdraws = (amt > 0) if mode == "withdraw_fixed" else np.full(K, mode == "withdraw_pct" and pct > 0)
 
     B = np.full(K, b0)
     bal = np.empty((K, H))
@@ -240,7 +259,11 @@ def simulate_paths(R, P, plan, amount=None):
     p_anniv = ones.copy()                     # the price level at the last anniversary
     with np.errstate(divide="ignore", invalid="ignore"):
         for t in range(H):
-            B = B * (1.0 + R[:, t])
+            wiped = alive & withdraws & (B > tol) & (R_eff[:, t] <= -1.0)     # a balance already at zero has nothing to lose
+            B = np.maximum(B * (1.0 + R_eff[:, t]), 0.0)
+            if wiped.any():
+                dep[wiped] = t
+                alive = alive & ~wiped
             pt = P[:, t] if indexed else ones
             if (t + 1) % step == 0 and mode != "none":
                 if mode == "contribute_fixed":
@@ -256,7 +279,7 @@ def simulate_paths(R, P, plan, amount=None):
                         want = w_year * (pt / p_anniv)          # the year's amount, raised with each month's prices
                     short = alive & (want > B + tol)
                     paid = np.where(alive, np.minimum(want, B), 0.0)
-                    B = B - paid
+                    B = np.maximum(B - paid, 0.0)
                     wd[:, t] = paid
                     if short.any():
                         dep[short] = t
@@ -268,8 +291,11 @@ def simulate_paths(R, P, plan, amount=None):
                 if rule == "guardrails":
                     proposed = w_year * (pt / p_anniv)            # the inflation raise (none when not adjusted)
                     if skip_raise and indexed:
-                        yr = np.prod(1.0 + R[:, t - 11:t + 1], axis=1) - 1.0
-                        skip = (yr < 0) & (proposed * per_year / safe_b > rate0)
+                        # Skip the raise only when there was one to skip: prices rose over the year (December 6,
+                        # 2026: in a year prices fell, as in 2009, holding last year's dollars had raised real
+                        # spending instead).
+                        yr = np.prod(1.0 + R_eff[:, t - 11:t + 1], axis=1) - 1.0
+                        skip = (yr < 0) & (pt > p_anniv) & (proposed * per_year / safe_b > rate0)
                         proposed = np.where(skip, w_year, proposed)
                     rate = proposed * per_year / safe_b
                     cut = rate > rate0 * (1.0 + band)
@@ -290,27 +316,34 @@ def sustainable_rates(R, P, freq="Monthly", inflation_adjusted=True):
            Portfolio Visualizer calls its version the safe withdrawal rate.
       pwr  the highest rate that left the starting balance whole after inflation at the path's end (zero when
            the path did not keep up with inflation even with nothing taken out).
-    Worked out exactly: the ending balance is a straight line in the amount withdrawn."""
+    Worked out exactly: the ending balance is a straight line in the amount withdrawn. A path wiped out (a
+    month at -100%) before its last cashflow has swr 0, and one wiped out by its end has pwr 0."""
     R = np.atleast_2d(np.asarray(R, dtype=float))
     P = np.atleast_2d(np.asarray(P, dtype=float))
+    _check_inputs(R, P)
     K, H = R.shape
     step = FREQ_STEP[freq]
     per_year = 12.0 / step
     if H < step:
         return np.full(K, np.nan), np.full(K, np.nan)
-    G = np.cumprod(1.0 + R, axis=1)
+    G = np.cumprod(1.0 + np.maximum(R, -1.0), axis=1)
     sel = np.arange(step - 1, H, step)
     idx = P[:, sel] if inflation_adjusted else np.ones((K, len(sel)))
-    denom = np.sum(idx / G[:, sel], axis=1)
-    swr = per_year / denom
-    pwr = np.maximum(1.0 - P[:, -1] / G[:, -1], 0.0) * per_year / denom
+    wiped_swr = G[:, sel[-1]] <= 0.0
+    wiped_pwr = G[:, -1] <= 0.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        denom = np.sum(idx / G[:, sel], axis=1)
+        swr = np.where(wiped_swr, 0.0, per_year / denom)
+        pwr = np.where(wiped_pwr, 0.0, np.maximum(1.0 - P[:, -1] / G[:, -1], 0.0) * per_year / denom)
     return swr, pwr
 
 
 def max_start_rate(R, P, plan, iters=44, hi=4.0):
     """For each path, the highest starting yearly rate (a fraction of the starting balance) at which a
     "withdraw_fixed" plan never runs out under the plan's own spending rule. Found by halving the gap, every
-    path at once. With the steady rule it gives sustainable_rates' swr."""
+    path at once. With the steady rule it gives sustainable_rates' swr. The search is only valid for the steady
+    and floor_ceiling rules, not guardrails: halving the gap needs a higher starting rate never to last where a
+    lower one ran out, and under guardrails it can (a higher rate cuts spending sooner)."""
     R = np.atleast_2d(np.asarray(R, dtype=float))
     P = np.atleast_2d(np.asarray(P, dtype=float))
     K = R.shape[0]
@@ -408,11 +441,13 @@ def short_money(v):
     """$1.23M, $456K, $789: for tiles and chart labels."""
     if v is None or not np.isfinite(v):
         return "N/A"
-    a, sign = abs(v), ("-" if v < 0 else "")
+    a = abs(v)
     if a >= 999_500_000:
-        return f"{sign}${a / 1e9:.2f}B"
-    if a >= 999_500:
-        return f"{sign}${a / 1e6:.2f}M"
-    if a >= 10_000:
-        return f"{sign}${a / 1e3:.0f}K"
-    return f"{sign}${a:,.0f}"
+        s = f"${a / 1e9:.2f}B"
+    elif a >= 999_500:
+        s = f"${a / 1e6:.2f}M"
+    elif a >= 10_000:
+        s = f"${a / 1e3:.0f}K"
+    else:
+        s = f"${a:,.0f}"
+    return ("-" if v < 0 and s != "$0" else "") + s      # never "-$0" (December 6, 2026)
