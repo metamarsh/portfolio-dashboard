@@ -9670,8 +9670,8 @@ function bump(xy){let d='',prev=null;for(const q of xy){if(!q){prev=null;continu
   prev=q}return d}
 function draw(){
  pts=D.views[view].pts;const W=s.clientWidth,H=s.clientHeight;if(!W||pts.length<2)return;
- const narrow=W<520,n=pts.length,K=S.length,m={l:40,r:narrow?54:70,t:10,b:30};s.classList.toggle('dense',n>150);
- const step=(W-m.l-m.r)/(n-1),x=i=>m.l+i*step,rs=(H-m.t-m.b)/Math.max(1,K-1),y=k=>m.t+(k-1)*rs;
+ const narrow=W<520,n=pts.length,K=S.length,m={l:40,r:narrow?54:70,t:14,b:30};s.classList.toggle('dense',n>150);
+ const step=(W-m.l-m.r)/(n-1),x=i=>m.l+i*step,rs=(H-m.t-m.b)/Math.max(1,K-.5),y=k=>m.t+rs/2+(k-1)*rs;
  let h=`<rect x="${m.l-14}" y="${y(1)-rs/2}" width="${W-m.l-m.r+28}" height="${rs*Math.min(N,K)}" rx="10" fill="var(--band)"/>`;
  for(let k=1;k<=K;k++)h+=`<text x="${m.l-20}" y="${y(k)+4}" text-anchor="end" font-size="12" fill="${k<=N?'var(--ink)':'var(--faint)'}" font-weight="${k<=N?600:400}">${k}</text>`;
  const span=(()=>{const a=pd(pts[0][0]),b=pd(pts[n-1][0]);return (b.y-a.y)*12+b.m-a.m})();
