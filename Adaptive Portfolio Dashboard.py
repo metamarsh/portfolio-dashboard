@@ -9446,6 +9446,315 @@ def wd_render(strat_returns, bench_returns, balanced_data, lev_tag, res_close, r
                    "not affected.")
 
 
+# =============================================================================
+# RANKING OVER TIME  (December 6, 2026)
+# =============================================================================
+# Tyler's request of December 6, 2026: see how every fund's rank has shifted over time, drawn as lines (a bump
+# chart), in the style he picked from the mockups ("#5, round two"). Every fund is a thin gray line; one fund,
+# picked at random when the chart loads, is thick and in its own color. Hovering over or tapping another line or
+# its ticker hands the color to that fund, and it stays chosen until another is picked. The hover box lists the
+# ranks on that date and nothing else (no scores, no weights). Views: the past year daily or weekly, the past five
+# years weekly, and every rebalance of the run. The Signals tab draws it under Asset ranking.
+#
+# The rank is the place in the Asset ranking table: every fund in the fixed basket and the equity list, ordered by
+# the main lookback's blended score as of that close, scored the way run_backtest scores a signal close (each
+# lookback from the month-end close lb months before the close's month to that close). An equity that the equity
+# step drops is still ranked; the hover box marks it "dropped". While a stand-in holds an equity's seat
+# (EQUITY_SEAT_BEFORE), the seat's line carries the stand-in's score and the hover box names it. The rebalance
+# view scores each signal date in the run's trade log. Display only: nothing here feeds the backtest, the results
+# log or a saved run. st.session_state["rk_last"] keeps the check against the trade log (held funds and equity
+# picks at every rebalance). Mockups, build and checks:
+# C:\Users\tyler\OneDrive\PROJECTS\Strategy Backtesting System\Backtest Engine\Rank Flow Chart 2026-12-06\
+
+RK_COLORS = {"QQQ": "#C0392B", "IWM": "#E0527A", "DXJ": "#C2278F", "EMXC": "#8A5A3B", "TLT": "#0E8C8C",
+             "GLDM": "#C99A0B", "HGER": "#7A8B2A", "BTAL": "#1F9D6B", "IBIT": "#D9622B", "BIL": "#2B2F36"}
+RK_SPARE = ["#4B3F8F", "#6A9BAD", "#4361EE", "#30C7B5", "#9189BC", "#B8432F"]
+
+
+def rk_scores(daily_ffill, monthly_prices, cols, lookbacks, weights, dates):
+    """Blended momentum of each column at each date, as run_backtest scores a signal close: each lookback runs from
+    the month-end close lb months before the date's month to the last close at or before the date."""
+    dates = pd.DatetimeIndex(dates)
+    now = daily_ffill[cols].reindex(dates, method="ffill").to_numpy(dtype=float)
+    mp = monthly_prices[cols].copy()
+    mp.index = mp.index.to_period("M")
+    mp = mp[~mp.index.duplicated(keep="last")]
+    per = dates.to_period("M")
+    out = np.zeros((len(dates), len(cols)))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for lb, w in zip(lookbacks, weights):
+            base = mp.reindex(per - int(lb)).to_numpy(dtype=float)
+            out = out + (now / base - 1.0) * float(w)
+    return pd.DataFrame(out, index=dates, columns=cols)
+
+
+def rk_holdings(cell):
+    """The tickers in a trade log's final_holdings cell ("TLT: 25.0% (ret: +1.20%) | GLDM: ...")."""
+    return [p.split(":")[0].strip() for p in str(cell or "").split("|") if ":" in p]
+
+
+def rk_points(daily_prices, monthly_prices, params, dates):
+    """For each date: every seat's rank (1 = highest main score; None without a score), the seats the equity step
+    drops, the seats a stand-in fills, the seats that would be held, and the equity picks."""
+    fixed = [t for t in params["fixed_tickers"] if t in monthly_prices.columns]
+    eqs = [t for t in params["equity_tickers"] if t not in fixed]
+    standins = equity_seat_standins(params)
+    seats = fixed + eqs
+    cols = list(dict.fromkeys([t for t in seats if t in monthly_prices.columns]
+                              + [v[0] for v in standins.values() if v[0] in monthly_prices.columns]))
+    ffill = daily_prices[cols].ffill()
+    main = rk_scores(ffill, monthly_prices, cols, params["main_lookbacks"], params["main_lookback_weights"], dates)
+    eqsc = rk_scores(ffill, monthly_prices, cols, params["equity_lookbacks"], params["equity_lookback_weights"], dates)
+    m_arr, e_arr = main.to_numpy(), eqsc.to_numpy()
+    ci = {c: k for k, c in enumerate(cols)}
+    top_eq, top_n = int(params["equity_top_n"]), int(params["final_top_n"])
+    pts = []
+    for i, d in enumerate(pd.DatetimeIndex(dates)):
+        actual = {t: t for t in fixed}
+        if eqs:
+            for seat, a in zip(eqs, equity_pool_for(eqs, d, standins, monthly_prices.columns)):
+                actual[seat] = a
+        sc, es = {}, {}
+        for s in seats:
+            k = ci.get(actual[s])
+            v = m_arr[i, k] if k is not None else np.nan
+            sc[s] = float(v) if np.isfinite(v) else None
+            ev = e_arr[i, k] if k is not None else np.nan
+            es[s] = float(ev) if np.isfinite(ev) else None
+        scored = [s for s in seats if sc[s] is not None]
+        order = sorted(scored, key=lambda s: -sc[s])
+        rank = {s: n + 1 for n, s in enumerate(order)}
+        avail = [s for s in eqs if sc[s] is not None and es[s] is not None]
+        picks = sorted(avail, key=lambda s: -es[s])[:top_eq] if (top_eq > 0 and len(avail) >= top_eq) else []
+        basket = [s for s in fixed if sc[s] is not None] + picks
+        held = sorted(basket, key=lambda s: -sc[s])[:top_n]
+        pts.append({"d": d, "rank": [rank.get(s) for s in seats],
+                    "dropped": [j for j, s in enumerate(seats) if s in eqs and s in rank and s not in picks],
+                    "alias": {j: actual[s] for j, s in enumerate(seats) if actual[s] != s},
+                    "held": held, "picks": picks, "actual": actual})
+    return seats, pts
+
+
+def rk_data(daily_prices, monthly_prices, params, trade_df, end_date):
+    """Everything the chart draws, as plain lists, plus the check against the trade log."""
+    cal = market_trading_dates(daily_prices)
+    cal = cal[cal <= pd.Timestamp(end_date)]
+    if len(cal) < 2:
+        return None
+    end = cal[-1]
+    d1 = cal[cal > end - pd.DateOffset(years=1)]
+    wk = pd.Series(cal, index=cal).groupby(cal.to_period("W-FRI")).last()
+    wk = pd.DatetimeIndex(wk.values)
+    w1, w5 = wk[wk > end - pd.DateOffset(years=1)], wk[wk > end - pd.DateOffset(years=5)]
+    if len(w1) and w1[-1] != end:
+        w1 = w1.append(pd.DatetimeIndex([end]))
+    if len(w5) and w5[-1] != end:
+        w5 = w5.append(pd.DatetimeIndex([end]))
+    rb_rows = []
+    if trade_df is not None and len(trade_df) and "signal_date" in trade_df.columns:
+        for _, r in trade_df.iterrows():
+            s = str(r.get("signal_date") or "")
+            if s:
+                rb_rows.append((pd.Timestamp(s), r))
+    rb_dates = pd.DatetimeIndex([d for d, _ in rb_rows])
+    out = {"n": int(params["final_top_n"]), "views": {}}
+    seats = None
+    check = {"rebalances": len(rb_rows), "held_match": 0, "picks_match": 0, "mismatch": []}
+    mo = "monthly" if rebal_freq_of(params) == REBAL_FREQ_DEFAULT else "each rebalance"
+    specs = [("d1", "Past year, daily", "days", d1), ("w1", "Past year, weekly", "weeks", w1),
+             ("w5", "5 years, weekly", "weeks", w5), ("rb", f"Whole run, {mo}", "rebalances", rb_dates)]
+    for key, label, unit, dates in specs:
+        if len(dates) < 2:
+            continue
+        seats, pts = rk_points(daily_prices, monthly_prices, params, dates)
+        rows = []
+        for n, p in enumerate(pts):
+            shown = cal[cal <= p["d"]]
+            day = shown[-1] if len(shown) else p["d"]
+            rows.append([f"{day:%Y-%m-%d}", p["rank"], p["dropped"], {str(j): a for j, a in p["alias"].items()}])
+            if key == "rb":
+                r = rb_rows[n][1]
+                want = sorted(rk_holdings(r.get("final_holdings")))
+                mine = sorted(p["actual"][s] for s in p["held"])
+                eq_cell = str(r.get("equities_selected") or "")
+                want_eq = sorted(t.strip() for t in eq_cell.split(",") if t.strip() and eq_cell != "N/A")
+                mine_eq = sorted(p["actual"][s] for s in p["picks"])
+                g1_on = str(r.get("g1", "off")) == "in"
+                check["held_match"] += int(want == mine or g1_on)
+                check["picks_match"] += int(want_eq == mine_eq)
+                if (want != mine and not g1_on) or want_eq != mine_eq:
+                    if len(check["mismatch"]) < 12:
+                        check["mismatch"].append({"signal_date": f"{p['d']:%Y-%m-%d}", "log": want, "chart": mine,
+                                                  "log_eq": want_eq, "chart_eq": mine_eq})
+        out["views"][key] = {"label": label, "unit": unit, "pts": rows}
+        if key == "rb":  # the last ten years of the run's rebalances, a readable long view
+            cut = f"{end - pd.DateOffset(years=10):%Y-%m-%d}"
+            r10 = [r for r in rows if r[0] > cut]
+            if 2 <= len(r10) < len(rows):
+                out["views"]["r10"] = {"label": f"10 years, {mo}", "unit": "rebalances", "pts": r10}
+    if not out["views"]:
+        return None
+    spare = iter(RK_SPARE * 4)
+    out["seats"] = [{"t": s, "c": RK_COLORS.get(s) or next(spare)} for s in seats]
+    out["check"] = check
+    return out
+
+
+RK_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#1C1B19;--body:#55524D;--axis:#6B6B7B;--faint:#A8A49C;--gl:#D9D5CC;--band:#EFEDF6;--rule:#E6E3DC;
+ --ind:#4B3F8F;--bg:#FFFFFF}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,'Segoe UI',sans-serif;overflow:hidden}
+.bar{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin:2px 0 6px}
+.stat{font-size:15px;color:var(--body);min-height:24px}
+.stat b{color:var(--c);font-weight:700}
+.stat i{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c);margin-right:7px;vertical-align:0}
+.seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--rule);border-radius:9px;padding:3px;gap:2px}
+.seg button{font:500 13.5px Inter,system-ui,sans-serif;min-height:32px;padding:3px 11px;border:0;border-radius:6px;background:transparent;color:var(--body);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--band);color:var(--ind);font-weight:600}
+.seg button:focus-visible{outline:2px solid var(--ind);outline-offset:1px}
+.fig{position:relative;height:var(--h);touch-action:pan-y}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+svg text{font-family:Inter,system-ui,sans-serif}
+.f .main{fill:none;stroke:var(--gl);stroke-width:1.5}
+.f .halo{fill:none;stroke:var(--bg);stroke-width:9;opacity:0}
+.f .dot{fill:var(--c);opacity:0}
+.f .end{fill:var(--gl)}
+.f.on .main{stroke:var(--c);stroke-width:3.4}
+.f.on .halo,.f.on .dot{opacity:1}
+.f.on .end{fill:var(--c)}
+.lab{fill:var(--faint);font-size:12px;font-weight:500;cursor:pointer}
+.lab.on{fill:var(--c);font-weight:700;font-size:13.5px}
+.dense .f .main{stroke-width:1}.dense .f.on .main{stroke-width:2.2}.dense .f .halo{stroke-width:5}
+.hit{fill:transparent;cursor:pointer}
+.tip{position:absolute;pointer-events:none;background:var(--bg);border:1px solid var(--rule);border-radius:10px;padding:8px 12px 8px 10px;font-size:13px;line-height:1.5;white-space:nowrap;box-shadow:0 6px 22px rgba(28,27,25,.10);display:none;min-width:118px;z-index:3}
+.tip .td{font-weight:600;color:var(--ink);margin-bottom:3px}
+.tip .tr{color:var(--body);display:flex;align-items:center;gap:7px}
+.tip .tr.cut{border-bottom:1px dashed var(--gl);padding-bottom:2px;margin-bottom:2px}
+.tip .tk{width:16px;text-align:right;font-variant-numeric:tabular-nums;color:var(--faint)}
+.tip .tr i{width:7px;height:7px;border-radius:50%;background:var(--c)}
+.tip .tr.on{color:var(--c);font-weight:700}.tip .tr.on .tk{color:var(--c)}
+.tip .x{color:var(--faint);font-size:11.5px;font-weight:500}
+@media (prefers-reduced-motion:no-preference){.f .main,.lab{transition:stroke .25s,stroke-width .25s,fill .25s}}
+</style></head><body>
+<div class="bar"><div class="seg" id="seg"></div><div class="stat" id="st"></div></div>
+<div class="fig" style="--h:__FIGH__px"><svg id="s" role="img" aria-label="Rank of each fund over time, one fund drawn in color"></svg><div class="tip" id="tip"></div></div>
+<script>
+{
+const D=__DATA__;
+const S=D.seats,N=D.n,keys=['d1','w1','w5','r10','rb'].filter(k=>D.views[k]);
+const s=document.getElementById('s'),tip=document.getElementById('tip'),st=document.getElementById('st'),seg=document.getElementById('seg');
+const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const pd=x=>{const [y,m,d]=x.split('-').map(Number);return {y,m:m-1,d}};
+const fmt=x=>{const p=pd(x);return MON[p.m]+' '+p.d+', '+p.y};
+const ord=n=>{const v=n%100;return n+((v>=11&&v<=13)?'th':(['th','st','nd','rd'][n%10]||'th'))};
+const esc=v=>String(v).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let view=keys.includes('w1')?'w1':keys[0];
+const pickStart=()=>{const P=D.views[view].pts,last=P[P.length-1][1],ok=S.map((x,j)=>j).filter(j=>last[j]!=null);return ok[Math.floor(Math.random()*ok.length)]};
+let hl=pickStart(),pts=[];
+const nameAt=(j,p)=>(p&&p[3]&&p[3][j])||S[j].t;
+function stat(){const v=D.views[view],j=hl,last=pts[pts.length-1][1][j],valid=pts.filter(p=>p[1][j]!=null),top=valid.filter(p=>p[1][j]<=N).length;
+ st.style.setProperty('--c',S[j].c);
+ const nm=esc(nameAt(j,pts[pts.length-1]));
+ st.innerHTML=last!=null?`<i></i><b>${nm}</b> ranks ${ord(last)} at the latest point, and ranked in the top ${N} on ${top} of ${valid.length} ${v.unit}.`
+  :`<i></i><b>${nm}</b> has no rank at the latest point; it ranked in the top ${N} on ${top} of ${valid.length} ${v.unit}.`}
+function apply(j){hl=j;
+ s.querySelectorAll('.f').forEach(g=>g.classList.toggle('on',+g.dataset.j===j));
+ s.querySelectorAll('.lab').forEach(g=>g.classList.toggle('on',+g.dataset.j===j));
+ const g=s.querySelector('.f[data-j="'+j+'"]');if(g)g.parentNode.appendChild(g);
+ stat()}
+function bump(xy){let d='',prev=null;for(const q of xy){if(!q){prev=null;continue}
+  if(!prev)d+='M'+q[0].toFixed(1)+','+q[1].toFixed(1);else{const xm=((prev[0]+q[0])/2).toFixed(1);d+='C'+xm+','+prev[1].toFixed(1)+' '+xm+','+q[1].toFixed(1)+' '+q[0].toFixed(1)+','+q[1].toFixed(1)}
+  prev=q}return d}
+function draw(){
+ pts=D.views[view].pts;const W=s.clientWidth,H=s.clientHeight;if(!W||pts.length<2)return;
+ const narrow=W<520,n=pts.length,K=S.length,m={l:40,r:narrow?54:70,t:10,b:30};s.classList.toggle('dense',n>150);
+ const step=(W-m.l-m.r)/(n-1),x=i=>m.l+i*step,rs=(H-m.t-m.b)/Math.max(1,K-1),y=k=>m.t+(k-1)*rs;
+ let h=`<rect x="${m.l-14}" y="${y(1)-rs/2}" width="${W-m.l-m.r+28}" height="${rs*Math.min(N,K)}" rx="10" fill="var(--band)"/>`;
+ for(let k=1;k<=K;k++)h+=`<text x="${m.l-20}" y="${y(k)+4}" text-anchor="end" font-size="12" fill="${k<=N?'var(--ink)':'var(--faint)'}" font-weight="${k<=N?600:400}">${k}</text>`;
+ const span=(()=>{const a=pd(pts[0][0]),b=pd(pts[n-1][0]);return (b.y-a.y)*12+b.m-a.m})();
+ const yearly=span>30,every=span>360?10:span>150?5:span>60?2:1;let lastX=-1e9,prevKey=null;
+ pts.forEach((p,i)=>{const q=pd(p[0]),key=yearly?q.y:q.y*12+q.m;if(key===prevKey)return;prevKey=key;
+  if(yearly&&q.y%every!==0)return;if(x(i)-lastX<(narrow?52:62))return;
+  const lab=yearly?String(q.y):(q.m===0||lastX<0?MON[q.m]+" '"+String(q.y).slice(2):MON[q.m]);
+  h+=`<text x="${x(i)}" y="${H-8}" text-anchor="middle" font-size="12" fill="var(--axis)">${lab}</text>`;lastX=x(i)});
+ const dots=n<=30;
+ h+='<g id="lines">';
+ S.forEach((sv,j)=>{const xy=pts.map((p,i)=>p[1][j]==null?null:[x(i),y(p[1][j])]),d=bump(xy),last=pts[n-1][1][j];
+  h+=`<g class="f" data-j="${j}" style="--c:${sv.c}"><path class="halo" d="${d}"/><path class="main" d="${d}"/>`;
+  if(dots)xy.forEach(q=>{if(q)h+=`<circle class="dot" cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="3.6"/>`});
+  if(last!=null)h+=`<circle class="end" cx="${x(n-1)}" cy="${y(last)}" r="4.5"/>`;
+  h+='</g>'});
+ h+='</g>';
+ S.forEach((sv,j)=>{const last=pts[n-1][1][j];if(last!=null)h+=`<text class="lab" data-j="${j}" style="--c:${sv.c}" x="${x(n-1)+12}" y="${y(last)+4}">${esc(nameAt(j,pts[n-1]))}</text>`});
+ h+=`<line class="guide" x1="0" x2="0" y1="${y(1)-rs/2}" y2="${y(K)+rs/2}" stroke="var(--faint)" stroke-dasharray="2 4" opacity="0"/><circle class="pt" r="6" fill="var(--bg)" stroke-width="3" opacity="0"/>`;
+ h+=`<rect class="hit" x="${m.l-10}" y="${y(1)-rs/2}" width="${W-m.l-m.r+20}" height="${rs*K}"/>`;
+ s.innerHTML=h;apply(hl);
+ const hit=s.querySelector('.hit'),guide=s.querySelector('.guide'),pt=s.querySelector('.pt');
+ const ease=f=>3*f*f-2*f*f*f;
+ hit.addEventListener('pointermove',ev=>{const b=s.getBoundingClientRect(),px=ev.clientX-b.left,py=ev.clientY-b.top;
+  const fi=Math.max(0,Math.min(n-1,(px-m.l)/step)),i0=Math.floor(fi),i1=Math.min(n-1,i0+1),f=ease(fi-i0);
+  let best=null,bd=1e9;S.forEach((sv,j)=>{const a=pts[i0][1][j],c=pts[i1][1][j];if(a==null||c==null)return;const dy=Math.abs(y(a+(c-a)*f)-py);if(dy<bd){bd=dy;best=j}});
+  if(best!=null&&bd<rs*.55&&best!==hl)apply(best);
+  const i=Math.round(fi),p=pts[i],k=p[1][hl];
+  guide.setAttribute('x1',x(i));guide.setAttribute('x2',x(i));guide.setAttribute('opacity','1');
+  if(k!=null){pt.setAttribute('cx',x(i));pt.setAttribute('cy',y(k));pt.setAttribute('stroke',S[hl].c);pt.setAttribute('opacity','1')}else pt.setAttribute('opacity','0');
+  const list=S.map((sv,j)=>({j,k:p[1][j]})).filter(e=>e.k!=null).sort((a,b)=>a.k-b.k);
+  tip.innerHTML=`<div class="td">${fmt(p[0])}</div>`+list.map(e=>`<div class="tr${e.j===hl?' on':''}${e.k===N&&list.length>N?' cut':''}" style="--c:${S[e.j].c}"><span class="tk">${e.k}</span><i></i>${esc(nameAt(e.j,p))}${p[2].includes(e.j)?' <span class="x">dropped</span>':''}</div>`).join('');
+  tip.style.display='block';const tw=tip.offsetWidth,th=tip.offsetHeight;let lx=x(i)+16;if(lx+tw>W-4)lx=x(i)-tw-16;
+  tip.style.left=Math.max(0,lx)+'px';tip.style.top=Math.max(0,Math.min(H-th,py-th/2))+'px'});
+ hit.addEventListener('pointerleave',()=>{tip.style.display='none';guide.setAttribute('opacity','0');pt.setAttribute('opacity','0')});
+ s.querySelectorAll('.lab').forEach(l=>{l.addEventListener('pointerenter',()=>apply(+l.dataset.j));l.addEventListener('click',()=>apply(+l.dataset.j))});
+}
+seg.innerHTML=keys.map(k=>`<button type="button" data-k="${k}" aria-pressed="${k===view}">${esc(D.views[k].label)}</button>`).join('');
+seg.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;view=b.dataset.k;seg.querySelectorAll('button').forEach(z=>z.setAttribute('aria-pressed',z===b));
+ if(pts.length&&D.views[view].pts[D.views[view].pts.length-1][1][hl]==null)hl=pickStart();draw()});
+const ro=new ResizeObserver(draw);ro.observe(s);
+}
+</script></body></html>"""
+
+
+def rk_html(data, fig_h=440):
+    """The chart's page: RK_HTML with the data and the figure height filled in."""
+    payload = {k: v for k, v in data.items() if k != "check"}
+    blob = json.dumps(payload, separators=(",", ":")).replace("</", "<\\/")
+    return RK_HTML.replace("__DATA__", blob).replace("__FIGH__", str(int(fig_h)))
+
+
+def rk_show(daily_prices, monthly_prices, params, trade_df, daily_equity, signals=None):
+    """The Ranking over time section on the Signals tab. Never stops the page: a failure becomes a short note."""
+    try:
+        end = daily_equity.index[-1] if daily_equity is not None and len(daily_equity) else daily_prices.index[-1]
+        data = rk_data(daily_prices, monthly_prices, params, trade_df, end)
+        if data is None:
+            st.caption("Ranking over time is not drawn for this run: it needs at least two dates with scores.")
+            return
+        chk = dict(data["check"])
+        if signals is not None and signals.get("asset_details"):
+            seats = [x["t"] for x in data["seats"]]
+            table = [r["Asset"] for r in signals["asset_details"]
+                     if r["Asset"] in seats and isinstance(r.get("Blended Score"), (int, float))
+                     and np.isfinite(r.get("Blended Score"))]
+            _, live = rk_points(daily_prices, monthly_prices, params, pd.DatetimeIndex([signals["signal_date"]]))
+            order = [seats[j] for j in sorted([j for j, k in enumerate(live[0]["rank"]) if k is not None],
+                                              key=lambda j: live[0]["rank"][j])]
+            chk["asset_ranking_table_match"] = [live[0]["actual"][t] for t in order] == table
+        st.session_state["rk_last"] = {"views": {k: len(v["pts"]) for k, v in data["views"].items()}, **chk}
+        mob = ae_is_mobile()
+        fig_h = 380 if mob else 440
+        html_doc, box_h = rk_html(data, fig_h), fig_h + (170 if mob else 104)
+        if hasattr(st, "iframe"):  # Streamlit 1.5x and later; components.v1.html is on its way out
+            st.iframe(html_doc, height=box_h)
+        else:
+            import streamlit.components.v1 as _rk_components
+            _rk_components.html(html_doc, height=box_h, scrolling=False)
+    except Exception as _exc:
+        st.caption(f"Ranking over time could not be drawn ({type(_exc).__name__}: {_exc}). The rest of the page is "
+                   "not affected.")
+
+
 st.sidebar.title("Backtest Parameters")
 
 # ---- RUN BACKTEST (first position, top of the sidebar) ----
@@ -11448,7 +11757,8 @@ if run_button or _ae_redraw:
                         else:
                             sig_date = signals["signal_date"]
                             eq_details = signals.get("equity_details", [])
-                            _sig_links = [("sg-holdings", "Holdings and changes"), ("sg-rank", "Asset ranking")]
+                            _sig_links = [("sg-holdings", "Holdings and changes"), ("sg-rank", "Asset ranking"),
+                                          ("sg-flow", "Ranking over time")]
                             if eq_details:
                                 _sig_links.append(("sg-equity", "Equity sub-selection"))
                             ae_md(ae_head(f"As of the {sig_date:%A, %B} {sig_date.day}, {sig_date:%Y} close", "Current Model Signals",
@@ -11610,6 +11920,17 @@ if run_button or _ae_redraw:
                                         f"{params['final_top_n']} by blended score are held, sized by {ae_esc(sizing_info['label'][:1].lower() + sizing_info['label'][1:])}.",
                                         anchor="sg-rank"))
                             ae_md("".join(_t))
+
+                            # ---- ranking over time (December 6, 2026; see RANKING OVER TIME above the sidebar) ----
+                            _rk_n = params["final_top_n"]
+                            ae_md(ae_h3("Ranking over time",
+                                        "Each fund's place in the ranking above, over time. One fund is drawn in color, "
+                                        "picked at random; hover over or tap another line or its ticker to follow that fund. "
+                                        f"The shaded rows are ranks 1 to {_rk_n}. The top {_rk_n} of the basket are held, so "
+                                        "an equity that the equity step drops can sit in the shaded rows; the hover box "
+                                        "marks it.",
+                                        anchor="sg-flow"))
+                            rk_show(daily_prices, monthly_prices, params, trade_df, daily_equity, signals)
 
                             # ---- equity sub-selection ----
                             if eq_details:
