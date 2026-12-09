@@ -9453,7 +9453,7 @@ def wd_render(strat_returns, bench_returns, balanced_data, lev_tag, res_close, r
 # chart), in the style he picked from the mockups ("#5, round two"). Every fund is a thin gray line; one fund,
 # picked at random when the chart loads, is thick and in its own color. Hovering over or tapping another line or
 # its ticker hands the color to that fund, and it stays chosen until another is picked. The hover box lists the
-# ranks on that date and nothing else (no scores, no weights). Views: the past year daily or weekly, the past five
+# ranks on that date and nothing else (no scores, no weights). Views: the past three months daily (a year until December 9, 2026), the past year weekly, the past five
 # years weekly, and every rebalance of the run. The Signals tab draws it under Asset ranking.
 #
 # The rank is the place in the Asset ranking table: every fund in the fixed basket and the equity list, ordered by
@@ -9543,7 +9543,7 @@ def rk_data(daily_prices, monthly_prices, params, trade_df, end_date, latest=Non
     if len(cal) < 2:
         return None
     end = cal[-1]
-    d1 = cal[cal > end - pd.DateOffset(years=1)]
+    d1 = cal[cal > end - pd.DateOffset(months=3)]  # three months since December 9, 2026 (Tyler); was a year
     rb_rows = []
     if trade_df is not None and len(trade_df) and "signal_date" in trade_df.columns:
         for _, r in trade_df.iterrows():
@@ -9579,7 +9579,7 @@ def rk_data(daily_prices, monthly_prices, params, trade_df, end_date, latest=Non
     seats = None
     check = {"rebalances": len(rb_rows), "held_match": 0, "picks_match": 0, "mismatch": []}
     mo = "monthly" if rebal_freq_of(params) == REBAL_FREQ_DEFAULT else "each rebalance"
-    specs = [("d1", "Past year, daily", "days", d1), ("w1", "Past year, weekly", "weeks", w1),
+    specs = [("d1", "Past 3 months, daily", "days", d1), ("w1", "Past year, weekly", "weeks", w1),
              ("w5", "5 years, weekly", "weeks", w5), ("rb", f"Whole run, {mo}", "rebalances", rb_dates)]
     for key, label, unit, dates in specs:
         if len(dates) < 2:
