@@ -9726,7 +9726,12 @@ def rk_html(data, fig_h=440):
 def rk_show(daily_prices, monthly_prices, params, trade_df, daily_equity, signals=None):
     """The Ranking over time section on the Signals tab. Never stops the page: a failure becomes a short note."""
     try:
-        end = daily_equity.index[-1] if daily_equity is not None and len(daily_equity) else daily_prices.index[-1]
+        # The chart ends on the bar the Asset ranking table above uses (the latest market date), not the
+        # equity curve's end: run_backtest books a month only once its exit trade day has come, so the curve
+        # stops at the last completed rebalance month. Changed December 9, 2026.
+        end = last_market_date(daily_prices)
+        if end is None:
+            end = daily_equity.index[-1] if daily_equity is not None and len(daily_equity) else daily_prices.index[-1]
         data = rk_data(daily_prices, monthly_prices, params, trade_df, end)
         if data is None:
             st.caption("Ranking over time is not drawn for this run: it needs at least two dates with scores.")
