@@ -9535,21 +9535,15 @@ def rk_points(daily_prices, monthly_prices, params, dates):
     return seats, pts
 
 
-def rk_data(daily_prices, monthly_prices, params, trade_df, end_date):
-    """Everything the chart draws, as plain lists, plus the check against the trade log."""
+def rk_data(daily_prices, monthly_prices, params, trade_df, end_date, latest=None):
+    """Everything the chart draws, as plain lists, plus the check against the trade log. latest is the signal close
+    of the newest rebalance, which the trade log holds only once that rebalance's month closes."""
     cal = market_trading_dates(daily_prices)
     cal = cal[cal <= pd.Timestamp(end_date)]
     if len(cal) < 2:
         return None
     end = cal[-1]
     d1 = cal[cal > end - pd.DateOffset(years=1)]
-    wk = pd.Series(cal, index=cal).groupby(cal.to_period("W-FRI")).last()
-    wk = pd.DatetimeIndex(wk.values)
-    w1, w5 = wk[wk > end - pd.DateOffset(years=1)], wk[wk > end - pd.DateOffset(years=5)]
-    if len(w1) and w1[-1] != end:
-        w1 = w1.append(pd.DatetimeIndex([end]))
-    if len(w5) and w5[-1] != end:
-        w5 = w5.append(pd.DatetimeIndex([end]))
     rb_rows = []
     if trade_df is not None and len(trade_df) and "signal_date" in trade_df.columns:
         for _, r in trade_df.iterrows():
@@ -9557,6 +9551,30 @@ def rk_data(daily_prices, monthly_prices, params, trade_df, end_date):
             if s:
                 rb_rows.append((pd.Timestamp(s), r))
     rb_dates = pd.DatetimeIndex([d for d, _ in rb_rows])
+    # run_backtest books a month at its exit trade day, so the newest rebalance is not in the trade log until its
+    # month closes; the Signals tab's previous month-end signal supplies its close (December 9, 2026).
+    if latest is not None:
+        latest = pd.Timestamp(latest)
+        if latest <= end and (not len(rb_dates) or latest > rb_dates[-1]):
+            rb_dates = rb_dates.append(pd.DatetimeIndex([latest]))
+
+    def on_cal(d):
+        shown = cal[cal <= d]
+        return shown[-1] if len(shown) else d
+
+    rb_close = pd.DatetimeIndex([on_cal(d) for d in rb_dates])
+    rb_set = set(rb_close)
+    # Weekly views: in the week a rebalance is decided, the point is that rebalance's signal close (the session
+    # before the month's last trading day) instead of the week's last close, so the ranks each rebalance used are on
+    # the chart. Every other week keeps its last close. Tyler's request, December 9, 2026.
+    rb_by_wk = {d.to_period("W-FRI"): d for d in rb_close}
+    wk = pd.Series(cal, index=cal).groupby(cal.to_period("W-FRI")).last()
+    wk = pd.DatetimeIndex([rb_by_wk.get(p, d) for p, d in wk.items()])
+    w1, w5 = wk[wk > end - pd.DateOffset(years=1)], wk[wk > end - pd.DateOffset(years=5)]
+    if len(w1) and w1[-1] != end:
+        w1 = w1.append(pd.DatetimeIndex([end]))
+    if len(w5) and w5[-1] != end:
+        w5 = w5.append(pd.DatetimeIndex([end]))
     out = {"n": int(params["final_top_n"]), "views": {}}
     seats = None
     check = {"rebalances": len(rb_rows), "held_match": 0, "picks_match": 0, "mismatch": []}
@@ -9571,8 +9589,12 @@ def rk_data(daily_prices, monthly_prices, params, trade_df, end_date):
         for n, p in enumerate(pts):
             shown = cal[cal <= p["d"]]
             day = shown[-1] if len(shown) else p["d"]
-            rows.append([f"{day:%Y-%m-%d}", p["rank"], p["dropped"], {str(j): a for j, a in p["alias"].items()}])
-            if key == "rb":
+            rows.append([f"{day:%Y-%m-%d}", p["rank"], p["dropped"], {str(j): a for j, a in p["alias"].items()},
+                         int(day in rb_set)])
+            if key == "rb" and n >= len(rb_rows):  # the newest rebalance, not in the trade log yet
+                check["latest"] = {"signal_date": f"{day:%Y-%m-%d}",
+                                   "held": sorted(p["actual"][s] for s in p["held"])}
+            elif key == "rb":
                 r = rb_rows[n][1]
                 want = sorted(rk_holdings(r.get("final_holdings")))
                 mine = sorted(p["actual"][s] for s in p["held"])
@@ -9646,6 +9668,7 @@ svg text{font-family:Inter,system-ui,sans-serif}
 const D=__DATA__;
 const S=D.seats,N=D.n,keys=['d1','w1','w5','r10','rb'].filter(k=>D.views[k]);
 const s=document.getElementById('s'),tip=document.getElementById('tip'),st=document.getElementById('st'),seg=document.getElementById('seg');
+const RBV=['rb','r10'];
 const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const pd=x=>{const [y,m,d]=x.split('-').map(Number);return {y,m:m-1,d}};
 const fmt=x=>{const p=pd(x);return MON[p.m]+' '+p.d+', '+p.y};
@@ -9680,6 +9703,7 @@ function draw(){
   if(yearly&&q.y%every!==0)return;if(x(i)-lastX<(narrow?52:62))return;
   const lab=yearly?String(q.y):(q.m===0||lastX<0?MON[q.m]+" '"+String(q.y).slice(2):MON[q.m]);
   h+=`<text x="${x(i)}" y="${H-8}" text-anchor="middle" font-size="12" fill="var(--axis)">${lab}</text>`;lastX=x(i)});
+ if(!RBV.includes(view))pts.forEach((p,i)=>{if(p[4])h+=`<line x1="${x(i).toFixed(1)}" x2="${x(i).toFixed(1)}" y1="${(y(K)+5).toFixed(1)}" y2="${(y(K)+10).toFixed(1)}" stroke="var(--ind)" stroke-width="1.5" opacity=".6"/>`});
  const dots=n<=30;
  h+='<g id="lines">';
  S.forEach((sv,j)=>{const xy=pts.map((p,i)=>p[1][j]==null?null:[x(i),y(p[1][j])]),d=bump(xy),last=pts[n-1][1][j];
@@ -9702,7 +9726,7 @@ function draw(){
   guide.setAttribute('x1',x(i));guide.setAttribute('x2',x(i));guide.setAttribute('opacity','1');
   if(k!=null){pt.setAttribute('cx',x(i));pt.setAttribute('cy',y(k));pt.setAttribute('stroke',S[hl].c);pt.setAttribute('opacity','1')}else pt.setAttribute('opacity','0');
   const list=S.map((sv,j)=>({j,k:p[1][j]})).filter(e=>e.k!=null).sort((a,b)=>a.k-b.k);
-  tip.innerHTML=`<div class="td">${fmt(p[0])}</div>`+list.map(e=>`<div class="tr${e.j===hl?' on':''}${e.k===N&&list.length>N?' cut':''}" style="--c:${S[e.j].c}"><span class="tk">${e.k}</span><i></i>${esc(nameAt(e.j,p))}${p[2].includes(e.j)?' <span class="x">dropped</span>':''}</div>`).join('');
+  tip.innerHTML=`<div class="td">${fmt(p[0])}${p[4]&&!RBV.includes(view)?' <span class="x">rebalance close</span>':''}</div>`+list.map(e=>`<div class="tr${e.j===hl?' on':''}${e.k===N&&list.length>N?' cut':''}" style="--c:${S[e.j].c}"><span class="tk">${e.k}</span><i></i>${esc(nameAt(e.j,p))}${p[2].includes(e.j)?' <span class="x">dropped</span>':''}</div>`).join('');
   tip.style.display='block';const tw=tip.offsetWidth,th=tip.offsetHeight;let lx=x(i)+16;if(lx+tw>W-4)lx=x(i)-tw-16;
   tip.style.left=Math.max(0,lx)+'px';tip.style.top=Math.max(0,Math.min(H-th,py-th/2))+'px'});
  hit.addEventListener('pointerleave',()=>{tip.style.display='none';guide.setAttribute('opacity','0');pt.setAttribute('opacity','0')});
@@ -9732,7 +9756,10 @@ def rk_show(daily_prices, monthly_prices, params, trade_df, daily_equity, signal
         end = last_market_date(daily_prices)
         if end is None:
             end = daily_equity.index[-1] if daily_equity is not None and len(daily_equity) else daily_prices.index[-1]
-        data = rk_data(daily_prices, monthly_prices, params, trade_df, end)
+        latest = None
+        if signals is not None and rebal_freq_of(params) == REBAL_FREQ_DEFAULT:
+            latest = signals.get("prev_data_date")
+        data = rk_data(daily_prices, monthly_prices, params, trade_df, end, latest)
         if data is None:
             st.caption("Ranking over time is not drawn for this run: it needs at least two dates with scores.")
             return
@@ -9746,6 +9773,8 @@ def rk_show(daily_prices, monthly_prices, params, trade_df, daily_equity, signal
             order = [seats[j] for j in sorted([j for j, k in enumerate(live[0]["rank"]) if k is not None],
                                               key=lambda j: live[0]["rank"][j])]
             chk["asset_ranking_table_match"] = [live[0]["actual"][t] for t in order] == table
+            if chk.get("latest") and signals.get("prev_holdings"):
+                chk["latest_held_match"] = chk["latest"]["held"] == sorted(signals["prev_holdings"])
         st.session_state["rk_last"] = {"views": {k: len(v["pts"]) for k, v in data["views"].items()}, **chk}
         mob = ae_is_mobile()
         fig_h = 380 if mob else 440
@@ -11933,7 +11962,9 @@ if run_button or _ae_redraw:
                                         "picked at random; hover over or tap another line or its ticker to follow that fund. "
                                         f"The shaded rows are ranks 1 to {_rk_n}. The top {_rk_n} of the basket are held, so "
                                         "an equity that the equity step drops can sit in the shaded rows; the hover box "
-                                        "marks it.",
+                                        "marks it. Small ticks along the bottom mark the close each month's rebalance is "
+                                        "decided on (the session before the month's last trading day); on the weekly views "
+                                        "that close takes the place of the week's last close.",
                                         anchor="sg-flow"))
                             rk_show(daily_prices, monthly_prices, params, trade_df, daily_equity, signals)
 
